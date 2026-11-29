@@ -8,6 +8,7 @@ local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local GuiService = game:GetService("GuiService")
+local TextService = game:GetService("TextService")
 
 if _G.__AurixUI_Running then
 	warn("[AurixUI] Already running - ignoring duplicate load.")
@@ -348,8 +349,196 @@ end
 
 -- ==== RESPONSIVE VIEWPORT SIZING (Rayfield Gen2 style) ====
 local MIN_PLAUSIBLE_VP = 200
-local IDEAL_W, IDEAL_H = 500, 500
-local MIN_W, MIN_H = 320, 250
+local IDEAL_W, IDEAL_H = 540, 500
+local MIN_W, MIN_H = 330, 250
+
+-- ==== ANIMATED AURIX LOGO (Real logo.gif 6x5 sprite sheet + rotating halo fallback) ====
+local LOGO_SHEET_URL  = "https://aurix-hub.aurixhub.workers.dev/logo-sheet.png"
+local LOGO_SHEET_FILE = "AurixUI_Configs/aurix_logo_sheet_v1.png"
+local LOGO_COLS, LOGO_ROWS, LOGO_FRAMES, LOGO_TILE, LOGO_FPS = 6, 5, 30, 96, 12
+local logoAssetId = nil
+local logoLoading = false
+local logoInstances = {}
+local logoDriverConn = nil
+
+local function ensureLogoDriver()
+	if logoDriverConn then return end
+	logoDriverConn = RunService.Heartbeat:Connect(function(dt)
+		if #logoInstances == 0 then
+			if logoDriverConn then pcall(function() logoDriverConn:Disconnect() end); logoDriverConn = nil end
+			return
+		end
+		local t = os.clock()
+		local fi = math.floor(t * LOGO_FPS) % LOGO_FRAMES
+		local col = fi % LOGO_COLS
+		local row = math.floor(fi / LOGO_COLS)
+		local rectOff = Vector2.new(col * LOGO_TILE, row * LOGO_TILE)
+		local sheenOff = Vector2.new(((t * 0.9) % 2.4) - 1.2, 0)
+		for i = #logoInstances, 1, -1 do
+			local it = logoInstances[i]
+			if not it.root or not it.root.Parent then
+				table.remove(logoInstances, i)
+			else
+				if it.haloGrad then it.haloGrad.Rotation = (it.haloGrad.Rotation + dt * 145) % 360 end
+				if it.img and it.img.Visible then
+					it.img.ImageRectOffset = rectOff
+				elseif it.sheenGrad then
+					it.sheenGrad.Offset = sheenOff
+				end
+			end
+		end
+	end)
+end
+
+local function fetchLogoAssetAsync()
+	if logoAssetId or logoLoading then return end
+	if typeof(getcustomasset) ~= "function" or typeof(writefile) ~= "function" then return end
+	logoLoading = true
+	task.spawn(function()
+		pcall(function()
+			if typeof(isfolder) == "function" and typeof(makefolder) == "function" and not isfolder("AurixUI_Configs") then
+				makefolder("AurixUI_Configs")
+			end
+			local hasFile = (typeof(isfile) == "function" and isfile(LOGO_SHEET_FILE))
+			if not hasFile then
+				local raw = nil
+				local reqFn = request or http_request or (syn and syn.request) or (fluxus and fluxus.request)
+				if typeof(reqFn) == "function" then
+					local ok, r = pcall(reqFn, { Url = LOGO_SHEET_URL, Method = "GET" })
+					if ok and type(r) == "table" and type(r.Body) == "string" and #r.Body > 4096 and r.Body:sub(1, 4) == "\137PNG" then
+						raw = r.Body
+					end
+				end
+				if not raw then
+					local ok2, b2 = pcall(function() return game:HttpGet(LOGO_SHEET_URL) end)
+					if ok2 and type(b2) == "string" and #b2 > 4096 and b2:sub(1, 4) == "\137PNG" then
+						raw = b2
+					end
+				end
+				if raw then
+					writefile(LOGO_SHEET_FILE, raw)
+					hasFile = true
+				end
+			end
+			if hasFile then
+				local okA, aid = pcall(getcustomasset, LOGO_SHEET_FILE)
+				if okA and type(aid) == "string" and aid ~= "" then
+					logoAssetId = aid
+					for _, it in ipairs(logoInstances) do
+						if it.img and it.img.Parent then
+							it.img.Image = aid
+							it.img.Visible = true
+							if it.fallbackTxt then it.fallbackTxt.Visible = false end
+							if it.sheen then it.sheen.Visible = false end
+						end
+					end
+				end
+			end
+		end)
+		logoLoading = false
+	end)
+end
+
+local function makeAnimatedLogo(parent, sizePx, cornerRad, zBase, pos)
+	local root = newInst("Frame", {
+		Size = UDim2.fromOffset(sizePx, sizePx),
+		Position = pos or UDim2.fromOffset(0, 0),
+		BackgroundColor3 = Color3.fromRGB(10, 14, 24),
+		BorderSizePixel = 0,
+		ClipsDescendants = true,
+		ZIndex = zBase,
+		Parent = parent,
+	})
+	corner(cornerRad, root)
+	local grad = vGrad(root, C.accent, C.accent2, 135)
+	local rim = stroke(Color3.new(1, 1, 1), 1.4, root, 0.22)
+	local haloGrad = newInst("UIGradient", {
+		Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, C.accent),
+			ColorSequenceKeypoint.new(0.5, Color3.fromRGB(220, 240, 255)),
+			ColorSequenceKeypoint.new(1, C.accent2),
+		}),
+		Parent = rim,
+	})
+	local sheen = newInst("Frame", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = Color3.new(1, 1, 1),
+		BackgroundTransparency = 0.72,
+		BorderSizePixel = 0,
+		ZIndex = zBase + 1,
+		Parent = root,
+	})
+	local sheenGrad = newInst("UIGradient", {
+		Rotation = 25,
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1),
+			NumberSequenceKeypoint.new(0.45, 0.45),
+			NumberSequenceKeypoint.new(0.55, 0.45),
+			NumberSequenceKeypoint.new(1, 1),
+		}),
+		Offset = Vector2.new(-1.2, 0),
+		Parent = sheen,
+	})
+	local fallbackTxt = newInst("TextLabel", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		Text = "A",
+		TextColor3 = C.tabSelText,
+		Font = Enum.Font.GothamBlack,
+		TextSize = math.max(12, math.floor(sizePx * 0.5)),
+		ZIndex = zBase + 2,
+		Parent = root,
+	})
+	local img = newInst("ImageLabel", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Image = logoAssetId or "",
+		ImageRectSize = Vector2.new(LOGO_TILE, LOGO_TILE),
+		ImageRectOffset = Vector2.new(0, 0),
+		ScaleType = Enum.ScaleType.Stretch,
+		Visible = (logoAssetId ~= nil),
+		ZIndex = zBase + 3,
+		Parent = root,
+	})
+	corner(cornerRad, img)
+	if logoAssetId then
+		fallbackTxt.Visible = false
+		sheen.Visible = false
+	end
+	onTheme(function()
+		grad.Color = ColorSequence.new(C.accent, C.accent2)
+		haloGrad.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, C.accent),
+			ColorSequenceKeypoint.new(0.5, Color3.fromRGB(220, 240, 255)),
+			ColorSequenceKeypoint.new(1, C.accent2),
+		})
+		fallbackTxt.TextColor3 = C.tabSelText
+	end)
+	local rec = { root = root, img = img, fallbackTxt = fallbackTxt, sheen = sheen, sheenGrad = sheenGrad, haloGrad = haloGrad, rim = rim }
+	table.insert(logoInstances, rec)
+	ensureLogoDriver()
+	fetchLogoAssetAsync()
+	return root, rec
+end
+
+local function fitSingleLineTextSize(lbl, maxWidth, maxSz, minSz)
+	if not lbl or maxWidth <= 24 then return end
+	local txt = lbl.Text or ""
+	if txt == "" then return end
+	local chosen = maxSz
+	for sz = maxSz, minSz, -1 do
+		local ok, b = pcall(function()
+			return TextService:GetTextSize(txt, sz, lbl.Font, Vector2.new(10000, 100))
+		end)
+		if ok and b and b.X <= maxWidth then
+			chosen = sz
+			break
+		end
+		chosen = sz
+	end
+	lbl.TextSize = chosen
+end
 
 local function getViewport(screen)
 	local cam = workspace.CurrentCamera
@@ -719,12 +908,13 @@ local function notify(title, content, col, dur)
 	listLayout(wrap, 3)
 
 	local titleLbl = newInst("TextLabel", {
-		Size = UDim2.new(1, -30, 0, 17),
+		Size = UDim2.new(1, -30, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
 		BackgroundTransparency = 1,
 		Text = title,
 		TextColor3 = C.textMain,
 		TextTransparency = 1,
-		TextTruncate = Enum.TextTruncate.AtEnd,
+		TextWrapped = true,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		Font = Enum.Font.GothamBold,
 		TextSize = 13,
@@ -1335,8 +1525,8 @@ local function showLoadingBanner(screen, cfg, onDone)
 	local loadSub = cfg.LoadingSubtitle or "by Aurix Hub"
 
 	local vp = getViewport(screen)
-	local bw = math.min(360, vp.X - 36)
-	local bh = 162
+	local bw = math.min(430, vp.X - 28)
+	local bh = 166
 
 	local scrim = newInst("Frame", {
 		Name = "AurixLoader",
@@ -1398,53 +1588,39 @@ local function showLoadingBanner(screen, cfg, onDone)
 		Parent = ringStroke,
 	})
 
-	local badge = newInst("Frame", {
-		Size = UDim2.fromOffset(42, 42),
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.new(0, 44, 0, 52),
-		BackgroundColor3 = Color3.new(1, 1, 1),
-		BackgroundTransparency = 1,
-		BorderSizePixel = 0,
-		ZIndex = 203,
-		Parent = card,
-	})
-	corner(13, badge)
-	vGrad(badge, C.accent, C.accent2, 135)
+	local badge, badgeRec = makeAnimatedLogo(card, 44, 13, 203, UDim2.new(0, 44, 0, 52))
+	badge.AnchorPoint = Vector2.new(0.5, 0.5)
+	badge.BackgroundTransparency = 1
+	badgeRec.fallbackTxt.TextTransparency = 1
+	badgeRec.img.ImageTransparency = 1
+	badgeRec.rim.Transparency = 1
 	local badgeScale = newInst("UIScale", { Scale = 0.72, Parent = badge })
-	local badgeLbl = newInst("TextLabel", {
-		Size = UDim2.fromScale(1, 1),
-		BackgroundTransparency = 1,
-		Text = "A",
-		TextColor3 = C.tabSelText,
-		TextTransparency = 1,
-		Font = Enum.Font.GothamBlack,
-		TextSize = 20,
-		ZIndex = 204,
-		Parent = badge,
-	})
+	local badgeLbl = badgeRec.fallbackTxt
 
 	local titleLbl = newInst("TextLabel", {
-		Size = UDim2.new(1, -96, 0, 22),
-		Position = UDim2.new(0, 82, 0, 38),
+		Size = UDim2.new(1, -98, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Position = UDim2.new(0, 82, 0, 34),
 		BackgroundTransparency = 1,
 		Text = loadTitle,
 		TextColor3 = C.textMain,
 		TextTransparency = 1,
-		TextTruncate = Enum.TextTruncate.AtEnd,
+		TextWrapped = true,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		Font = Enum.Font.GothamBold,
 		TextSize = 16,
 		ZIndex = 203,
 		Parent = card,
 	})
+	fitSingleLineTextSize(titleLbl, math.max(160, bw - 98), 16, 12)
 	local subLbl = newInst("TextLabel", {
-		Size = UDim2.new(1, -96, 0, 15),
+		Size = UDim2.new(1, -98, 0, 15),
 		Position = UDim2.new(0, 82, 0, 62),
 		BackgroundTransparency = 1,
 		Text = loadSub,
 		TextColor3 = C.textDim,
 		TextTransparency = 1,
-		TextTruncate = Enum.TextTruncate.AtEnd,
+		TextWrapped = true,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		Font = Enum.Font.Gotham,
 		TextSize = 11,
@@ -1533,12 +1709,15 @@ local function showLoadingBanner(screen, cfg, onDone)
 		spring(badgeScale, { Scale = 1 }, 0.42)
 		tw(badge, { BackgroundTransparency = 0 }, 0.32)
 		tw(badgeLbl, { TextTransparency = 0 }, 0.32)
+		tw(badgeRec.img, { ImageTransparency = 0 }, 0.32)
+		tw(badgeRec.rim, { Transparency = 0.22 }, 0.32)
 		tw(ringStroke, { Transparency = 0.25 }, 0.36)
-		tw(titleLbl, { Position = UDim2.new(0, 82, 0, 32), TextTransparency = 0 }, 0.36)
+		tw(titleLbl, { Position = UDim2.new(0, 82, 0, 30), TextTransparency = 0 }, 0.36)
 	end)
 	task.delay(0.12, function()
 		if not card.Parent then return end
-		tw(subLbl, { Position = UDim2.new(0, 82, 0, 56), TextTransparency = 0 }, 0.36)
+		local subY = math.max(56, 30 + math.max(20, titleLbl.AbsoluteSize.Y) + 4)
+		tw(subLbl, { Position = UDim2.new(0, 82, 0, subY), TextTransparency = 0 }, 0.36)
 		tw(barTrack, { BackgroundTransparency = 0 }, 0.32)
 		tw(barFill, { BackgroundTransparency = 0 }, 0.32)
 		tw(stageLbl, { TextTransparency = 0 }, 0.32)
@@ -1570,6 +1749,8 @@ local function showLoadingBanner(screen, cfg, onDone)
 			tw(ringStroke, { Transparency = 1 }, 0.24)
 			tw(badge, { BackgroundTransparency = 1 }, 0.24)
 			tw(badgeLbl, { TextTransparency = 1 }, 0.24)
+			tw(badgeRec.img, { ImageTransparency = 1 }, 0.24)
+			tw(badgeRec.rim, { Transparency = 1 }, 0.24)
 			tw(titleLbl, { TextTransparency = 1 }, 0.22)
 			tw(subLbl, { TextTransparency = 1 }, 0.22)
 			tw(barTrack, { BackgroundTransparency = 1 }, 0.22)
@@ -1994,47 +2175,25 @@ function AurixUI:CreateWindow(cfg)
 	local dotYellow = makeMacDot(27, Color3.fromRGB(255, 189, 46), "-")
 	local dotGreen  = makeMacDot(46, Color3.fromRGB(40, 202, 65),  "v")
 
-	-- brand mark
-	local logoMark = newInst("Frame", {
-		Size = UDim2.fromOffset(28, 28),
-		Position = UDim2.new(0, macButtons and 74 or 16, 0.5, -14),
-		BackgroundColor3 = Color3.new(1, 1, 1),
-		BorderSizePixel = 0,
-		ZIndex = 5,
-		Parent = topbar,
-	})
-	corner(9, logoMark)
-	local logoGrad = vGrad(logoMark, C.accent, C.accent2, 135)
-	local logoTxt = newInst("TextLabel", {
-		Size = UDim2.fromScale(1, 1),
-		BackgroundTransparency = 1,
-		Text = "A",
-		TextColor3 = C.tabSelText,
-		Font = Enum.Font.GothamBlack,
-		TextSize = 14,
-		ZIndex = 6,
-		Parent = logoMark,
-	})
-	onTheme(function()
-		logoGrad.Color = ColorSequence.new(C.accent, C.accent2)
-		logoTxt.TextColor3 = C.tabSelText
-	end)
+	-- animated brand mark (real Aurix sprite sheet + rotating halo fallback)
+	local logoMark = makeAnimatedLogo(topbar, 32, 9, 5, UDim2.new(0, macButtons and 74 or 14, 0.5, -16))
 
-	-- title + subtitle
+	-- title + subtitle (dynamically sized between logo and right action bar so titles never clip!)
 	local titleWrap = newInst("Frame", {
-		Size = UDim2.new(1, macButtons and -194 or -200, 1, 0),
-		Position = UDim2.new(0, macButtons and 110 or 52, 0, 0),
+		Size = UDim2.new(1, macButtons and -204 or -246, 1, 0),
+		Position = UDim2.new(0, macButtons and 114 or 54, 0, 0),
 		BackgroundTransparency = 1,
+		ClipsDescendants = false,
 		ZIndex = 5,
 		Parent = topbar,
 	})
 	local titleLbl = newInst("TextLabel", {
-		Size = UDim2.new(1, 0, 0, 19),
-		Position = UDim2.new(0, 0, 0, 11),
+		Size = UDim2.new(1, 0, 0, 20),
+		Position = UDim2.new(0, 0, 0, 10),
 		BackgroundTransparency = 1,
 		Text = title,
 		TextColor3 = C.textMain,
-		TextTruncate = Enum.TextTruncate.AtEnd,
+		TextTruncate = Enum.TextTruncate.None,
 		Font = Enum.Font.GothamBold,
 		TextSize = 14,
 		TextXAlignment = Enum.TextXAlignment.Left,
@@ -2043,11 +2202,11 @@ function AurixUI:CreateWindow(cfg)
 	})
 	local subLbl = newInst("TextLabel", {
 		Size = UDim2.new(1, 0, 0, 14),
-		Position = UDim2.new(0, 0, 0, 30),
+		Position = UDim2.new(0, 0, 0, 31),
 		BackgroundTransparency = 1,
 		Text = subtitle,
 		TextColor3 = C.textDim,
-		TextTruncate = Enum.TextTruncate.AtEnd,
+		TextTruncate = Enum.TextTruncate.None,
 		Font = Enum.Font.Gotham,
 		TextSize = 10,
 		TextXAlignment = Enum.TextXAlignment.Left,
@@ -2061,8 +2220,8 @@ function AurixUI:CreateWindow(cfg)
 
 	-- compact bar (shown in topbar when folded)
 	local compactBar = newInst("ScrollingFrame", {
-		Size = UDim2.new(1, macButtons and -134 or -172, 0, 32),
-		Position = UDim2.new(0, macButtons and 110 or 52, 0.5, -16),
+		Size = UDim2.new(1, macButtons and -140 or -180, 0, 32),
+		Position = UDim2.new(0, macButtons and 114 or 54, 0.5, -16),
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
 		AutomaticCanvasSize = Enum.AutomaticSize.X,
@@ -2182,11 +2341,15 @@ function AurixUI:CreateWindow(cfg)
 		minBtn.Visible = not macButtons
 		hideBtn.Visible = not macButtons
 		closeBtn.Visible = not macButtons
-		local logoPos = UDim2.new(0, macButtons and 74 or 16, 0.5, -14)
-		local titlePos = UDim2.new(0, macButtons and 110 or 52, 0, 0)
-		local titleSize = UDim2.new(1, macButtons and -194 or -200, 1, 0)
-		local compPos = UDim2.new(0, macButtons and 110 or 52, 0.5, -16)
-		local compSize = UDim2.new(1, macButtons and -134 or -172, 0, 32)
+		local leftX = macButtons and 114 or 54
+		-- 2 buttons (search+prof) = 66px + 22px pad = 88; 5 buttons = 174px + 22px pad = 196
+		local rightRes = macButtons and 90 or 196
+		local totalDeduct = leftX + rightRes
+		local logoPos = UDim2.new(0, macButtons and 74 or 14, 0.5, -16)
+		local titlePos = UDim2.new(0, leftX, 0, 0)
+		local titleSize = UDim2.new(1, -totalDeduct, 1, 0)
+		local compPos = UDim2.new(0, leftX, 0.5, -16)
+		local compSize = UDim2.new(1, -(leftX + (macButtons and 26 or 124)), 0, 32)
 		if animate then
 			tw(logoMark, { Position = logoPos }, 0.32)
 			tw(titleWrap, { Position = titlePos, Size = titleSize }, 0.32)
@@ -2198,7 +2361,13 @@ function AurixUI:CreateWindow(cfg)
 			compactBar.Position = compPos
 			compactBar.Size = compSize
 		end
+		local availW = math.max(96, winW - totalDeduct)
+		fitSingleLineTextSize(titleLbl, availW, 14, 10)
+		fitSingleLineTextSize(subLbl, availW, 10, 8)
+		local okTb, tb = pcall(function() return TextService:GetTextSize(titleLbl.Text, titleLbl.TextSize, titleLbl.Font, Vector2.new(10000, 100)) end)
+		titleLbl.TextTruncate = (okTb and tb and tb.X > availW + 2) and Enum.TextTruncate.AtEnd or Enum.TextTruncate.None
 	end
+	applyMacButtons(false)
 
 	-- ==== TAB STRIP (Scrollable pills, Rayfield Gen2 style) ====
 	local tabBar = newInst("ScrollingFrame", {
@@ -2499,6 +2668,7 @@ function AurixUI:CreateWindow(cfg)
 		winW, winH, uiScale = nw, nh, ns
 		uiScaleObj.Scale = uiScale
 		shadowScale.Scale = uiScale
+		applyMacButtons(false)
 		local curH = minimized and TOPBAR_H or winH
 
 		if userDragged then
@@ -2985,28 +3155,20 @@ function AurixUI:CreateWindow(cfg)
 	local pillGrad = vGrad(showPrompt, C.bgTop, C.bgBot, 110)
 	local pillStroke = stroke(C.surfaceStroke, 1, showPrompt, C.strokeTrans)
 
-	local pillBadge = newInst("Frame", {
-		Size = UDim2.fromOffset(26, 26),
-		Position = UDim2.new(0, 8, 0.5, -13),
-		BackgroundColor3 = Color3.new(1, 1, 1),
-		BorderSizePixel = 0,
-		ZIndex = 501,
-		Parent = showPrompt,
-	})
-	corner(99, pillBadge)
-	local pillBadgeGrad = vGrad(pillBadge, C.accent, C.accent2, 135)
-	local pillBadgeTxt = newInst("TextLabel", {
-		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "A",
-		TextColor3 = C.tabSelText, Font = Enum.Font.GothamBlack, TextSize = 13, ZIndex = 502, Parent = pillBadge,
-	})
+	local pillBadge = makeAnimatedLogo(showPrompt, 28, 99, 501, UDim2.new(0, 8, 0.5, -14))
+	local pillW = 178
+	do
+		local okP, pb = pcall(function() return TextService:GetTextSize(showName, 12, Enum.Font.GothamBold, Vector2.new(1000, 30)) end)
+		if okP and pb then pillW = math.clamp(math.ceil(pb.X) + 58, 178, 270) end
+	end
 	local pillTitle = newInst("TextLabel", {
-		Size = UDim2.new(0, 82, 0, 16), Position = UDim2.new(0, 42, 0, 6),
+		Size = UDim2.new(1, -50, 0, 16), Position = UDim2.new(0, 44, 0, 6),
 		BackgroundTransparency = 1, Text = showName, TextColor3 = C.textMain,
 		Font = Enum.Font.GothamBold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left,
-		TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 501, Parent = showPrompt,
+		TextTruncate = Enum.TextTruncate.None, ZIndex = 501, Parent = showPrompt,
 	})
 	local pillSub = newInst("TextLabel", {
-		Size = UDim2.new(0, 112, 0, 12), Position = UDim2.new(0, 42, 0, 22),
+		Size = UDim2.new(1, -50, 0, 12), Position = UDim2.new(0, 44, 0, 23),
 		BackgroundTransparency = 1, Text = "Tap to show", TextColor3 = C.textDim,
 		Font = Enum.Font.Gotham, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
 		ZIndex = 501, Parent = showPrompt,
@@ -3015,8 +3177,6 @@ function AurixUI:CreateWindow(cfg)
 		pillGrad.Color = ColorSequence.new(C.bgTop, C.bgBot)
 		pillStroke.Color = C.surfaceStroke
 		pillStroke.Transparency = C.strokeTrans
-		pillBadgeGrad.Color = ColorSequence.new(C.accent, C.accent2)
-		pillBadgeTxt.TextColor3 = C.tabSelText
 		pillTitle.TextColor3 = C.textMain
 		pillSub.TextColor3 = C.textDim
 	end)
@@ -3060,7 +3220,7 @@ function AurixUI:CreateWindow(cfg)
 			showPrompt.Visible = true
 			showPrompt.Size = UDim2.fromOffset(36, 36)
 			showPrompt.BackgroundTransparency = 1
-			spring(showPrompt, { Size = UDim2.fromOffset(166, 42), BackgroundTransparency = 0 }, 0.36)
+			spring(showPrompt, { Size = UDim2.fromOffset(pillW, 44), BackgroundTransparency = 0 }, 0.36)
 			animating = false
 		end)
 	end
@@ -3684,19 +3844,24 @@ function AurixUI:CreateWindow(cfg)
 
 		local function rowLabel(txt, sub, parent, rightReserve)
 			local res = rightReserve or 76
+			local baseH = parent.Size.Y.Offset
 			local wrap = newInst("Frame", {
-				Size = UDim2.new(1, -(res + 16), 0, sub and 34 or 20),
-				Position = UDim2.new(0, 14, 0.5, sub and -17 or -10),
+				Size = UDim2.new(1, -(res + 16), 0, 0),
+				AutomaticSize = Enum.AutomaticSize.Y,
+				AnchorPoint = Vector2.new(0, 0.5),
+				Position = UDim2.new(0, 14, 0.5, 0),
 				BackgroundTransparency = 1,
 				ZIndex = 5,
 				Parent = parent,
 			})
+			listLayout(wrap, 2)
 			local mainLbl = newInst("TextLabel", {
-				Size = UDim2.new(1, 0, 0, 17),
+				Size = UDim2.new(1, 0, 0, 0),
+				AutomaticSize = Enum.AutomaticSize.Y,
 				BackgroundTransparency = 1,
 				Text = txt,
 				TextColor3 = C.textMain,
-				TextTruncate = Enum.TextTruncate.AtEnd,
+				TextWrapped = true,
 				TextXAlignment = Enum.TextXAlignment.Left,
 				Font = Enum.Font.GothamMedium,
 				TextSize = 13,
@@ -3706,12 +3871,12 @@ function AurixUI:CreateWindow(cfg)
 			local subL = nil
 			if sub and sub ~= "" then
 				subL = newInst("TextLabel", {
-					Size = UDim2.new(1, 0, 0, 14),
-					Position = UDim2.new(0, 0, 0, 18),
+					Size = UDim2.new(1, 0, 0, 0),
+					AutomaticSize = Enum.AutomaticSize.Y,
 					BackgroundTransparency = 1,
 					Text = sub,
 					TextColor3 = C.textDim,
-					TextTruncate = Enum.TextTruncate.AtEnd,
+					TextWrapped = true,
 					TextXAlignment = Enum.TextXAlignment.Left,
 					Font = Enum.Font.Gotham,
 					TextSize = 10,
@@ -3719,6 +3884,14 @@ function AurixUI:CreateWindow(cfg)
 					Parent = wrap,
 				})
 			end
+			local function syncRowH()
+				local need = math.max(baseH > 0 and baseH or 44, math.ceil(wrap.AbsoluteSize.Y) + 18)
+				if parent.Size.Y.Offset ~= need then
+					parent.Size = UDim2.new(1, 0, 0, need)
+				end
+			end
+			wrap:GetPropertyChangedSignal("AbsoluteSize"):Connect(syncRowH)
+			task.defer(syncRowH)
 			onTheme(function()
 				mainLbl.TextColor3 = C.textMain
 				if subL then subL.TextColor3 = C.textDim end
@@ -3934,12 +4107,13 @@ function AurixUI:CreateWindow(cfg)
 			if cfg2.Tooltip then attachTooltip(row, cfg2.Tooltip) end
 
 			local titleL = newInst("TextLabel", {
-				Size = UDim2.new(1, -116, 0, 18),
+				Size = UDim2.new(1, -116, 0, 0),
+				AutomaticSize = Enum.AutomaticSize.Y,
 				Position = UDim2.new(0, 14, 0, 10),
 				BackgroundTransparency = 1,
 				Text = cfg2.Name or "Slider",
 				TextColor3 = C.textMain,
-				TextTruncate = Enum.TextTruncate.AtEnd,
+				TextWrapped = true,
 				TextXAlignment = Enum.TextXAlignment.Left,
 				Font = Enum.Font.GothamMedium,
 				TextSize = 13,
@@ -3985,6 +4159,14 @@ function AurixUI:CreateWindow(cfg)
 				ZIndex = 7,
 				Parent = row,
 			})
+			local function syncSliderH()
+				local topH = math.max(18, math.ceil(titleL.AbsoluteSize.Y))
+				local tzY = math.max(32, 10 + topH + 4)
+				touchZone.Position = UDim2.new(0, 14, 0, tzY)
+				row.Size = UDim2.new(1, 0, 0, tzY + 34)
+			end
+			titleL:GetPropertyChangedSignal("AbsoluteSize"):Connect(syncSliderH)
+			task.defer(syncSliderH)
 
 			local trackBg = newInst("Frame", {
 				Size = UDim2.new(1, 0, 0, 10),
@@ -4135,17 +4317,26 @@ function AurixUI:CreateWindow(cfg)
 				Parent = row,
 			})
 			local nameLbl = newInst("TextLabel", {
-				Size = UDim2.new(0.48, 0, 1, 0),
+				Size = UDim2.new(0.54, -6, 0, 0),
+				AutomaticSize = Enum.AutomaticSize.Y,
+				AnchorPoint = Vector2.new(0, 0.5),
+				Position = UDim2.new(0, 0, 0.5, 0),
 				BackgroundTransparency = 1,
 				Text = cfg2.Name or "Dropdown",
 				TextColor3 = C.textMain,
-				TextTruncate = Enum.TextTruncate.AtEnd,
+				TextWrapped = true,
 				TextXAlignment = Enum.TextXAlignment.Left,
 				Font = Enum.Font.GothamMedium,
 				TextSize = 13,
 				ZIndex = 5,
 				Parent = header,
 			})
+			local function syncDropH()
+				local need = math.max(26, math.ceil(nameLbl.AbsoluteSize.Y) + 6)
+				if header.Size.Y.Offset ~= need then header.Size = UDim2.new(1, 0, 0, need) end
+			end
+			nameLbl:GetPropertyChangedSignal("AbsoluteSize"):Connect(syncDropH)
+			task.defer(syncDropH)
 			local function displayText()
 				if multiSel then
 					if #selected == 0 then return "None" end
@@ -4154,7 +4345,7 @@ function AurixUI:CreateWindow(cfg)
 				return tostring(selected ~= "" and selected or "None")
 			end
 			local selPill = newInst("Frame", {
-				Size = UDim2.new(0.5, -6, 0, 26),
+				Size = UDim2.new(0.46, -4, 0, 26),
 				AnchorPoint = Vector2.new(1, 0.5),
 				Position = UDim2.new(1, 0, 0.5, 0),
 				BackgroundColor3 = C.inputBg,
@@ -4457,16 +4648,24 @@ function AurixUI:CreateWindow(cfg)
 				Parent = row,
 			})
 			local nameLbl = newInst("TextLabel", {
-				Size = UDim2.new(1, -116, 1, 0),
+				Size = UDim2.new(1, -116, 0, 0),
+				AutomaticSize = Enum.AutomaticSize.Y,
+				AnchorPoint = Vector2.new(0, 0.5),
+				Position = UDim2.new(0, 0, 0.5, 0),
 				BackgroundTransparency = 1,
 				Text = cfg2.Name or "Color",
 				TextColor3 = C.textMain,
+				TextWrapped = true,
 				TextXAlignment = Enum.TextXAlignment.Left,
 				Font = Enum.Font.GothamMedium,
 				TextSize = 13,
 				ZIndex = 5,
 				Parent = top,
 			})
+			nameLbl:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+				local need = math.max(24, math.ceil(nameLbl.AbsoluteSize.Y) + 4)
+				if top.Size.Y.Offset ~= need then top.Size = UDim2.new(1, 0, 0, need) end
+			end)
 			local hexLbl = newInst("TextLabel", {
 				Size = UDim2.fromOffset(66, 20),
 				Position = UDim2.new(1, -96, 0, 2),
@@ -4946,8 +5145,8 @@ function AurixUI:CreateWindow(cfg)
 			if cfg2.Tooltip then attachTooltip(row, cfg2.Tooltip) end
 
 			local nameLbl = newInst("TextLabel", {
-				Size = UDim2.new(1, 0, 0, 18), BackgroundTransparency = 1,
-				Text = cfg2.Name or "Input", TextColor3 = C.textMain,
+				Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+				Text = cfg2.Name or "Input", TextColor3 = C.textMain, TextWrapped = true,
 				TextXAlignment = Enum.TextXAlignment.Left, Font = Enum.Font.GothamMedium, TextSize = 13, ZIndex = 5, Parent = row,
 			})
 			local box = newInst("TextBox", {
@@ -5045,8 +5244,8 @@ function AurixUI:CreateWindow(cfg)
 			table.insert(allElements, { frame = card, name = cfg2.Title or "Paragraph" })
 
 			local tLbl = newInst("TextLabel", {
-				Size = UDim2.new(1, 0, 0, 17), BackgroundTransparency = 1,
-				Text = cfg2.Title or "", TextColor3 = C.textMain,
+				Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+				Text = cfg2.Title or "", TextColor3 = C.textMain, TextWrapped = true,
 				TextXAlignment = Enum.TextXAlignment.Left, Font = Enum.Font.GothamBold, TextSize = 12, ZIndex = 5, Parent = card,
 			})
 			local rich = cfg2.Rich == true
@@ -5091,17 +5290,24 @@ function AurixUI:CreateWindow(cfg)
 			})
 			corner(99, accentDot)
 			local lbl = newInst("TextLabel", {
-				Size = UDim2.new(1, -34, 1, 0),
-				Position = UDim2.new(0, 11, 0, 0),
+				Size = UDim2.new(1, -34, 0, 0),
+				AutomaticSize = Enum.AutomaticSize.Y,
+				AnchorPoint = Vector2.new(0, 0.5),
+				Position = UDim2.new(0, 11, 0.5, 0),
 				BackgroundTransparency = 1,
 				Text = string.upper(tostring(txt or "Section")),
 				TextColor3 = C.textDim,
+				TextWrapped = true,
 				TextXAlignment = Enum.TextXAlignment.Left,
 				Font = Enum.Font.GothamBold,
 				TextSize = 10,
 				ZIndex = 5,
 				Parent = header,
 			})
+			lbl:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+				local need = math.max(24, math.ceil(lbl.AbsoluteSize.Y) + 8)
+				if header.Size.Y.Offset ~= need then header.Size = UDim2.new(1, 0, 0, need) end
+			end)
 			local chev = newInst("TextLabel", {
 				Size = UDim2.fromOffset(16, 16),
 				Position = UDim2.new(1, -18, 0.5, -8),
