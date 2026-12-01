@@ -405,8 +405,9 @@ local function fetchLogoAssetAsync()
 				local reqFn = request or http_request or (syn and syn.request) or (fluxus and fluxus.request)
 				if typeof(reqFn) == "function" then
 					local ok, r = pcall(reqFn, { Url = LOGO_SHEET_URL, Method = "GET" })
-					if ok and type(r) == "table" and type(r.Body) == "string" and #r.Body > 4096 and r.Body:sub(1, 4) == "\137PNG" then
-						raw = r.Body
+					local rBody = ok and type(r) == "table" and (r.Body or r.body) or nil
+					if type(rBody) == "string" and #rBody > 4096 and rBody:sub(1, 4) == "\137PNG" then
+						raw = rBody
 					end
 				end
 				if not raw then
@@ -863,43 +864,16 @@ local function notify(title, content, col, dur)
 	})
 	padding(12, 18, 13, 13, inner)
 
-	local iconBox = newInst("Frame", {
-		Size = UDim2.fromOffset(32, 32),
-		Position = UDim2.new(0, 0, 0.5, -16),
-		BackgroundColor3 = col,
-		BackgroundTransparency = 1,
-		BorderSizePixel = 0,
-		ZIndex = 124,
-		Parent = inner,
-	})
-	corner(11, iconBox)
-	local iconStroke = stroke(col, 1, iconBox, 1)
-	local iconRing = newInst("Frame", {
-		Size = UDim2.fromOffset(14, 14),
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0.5, 0.5),
-		BackgroundTransparency = 1,
-		BorderSizePixel = 0,
-		ZIndex = 125,
-		Parent = iconBox,
-	})
-	corner(99, iconRing)
-	local iconRingStroke = stroke(col, 1.5, iconRing, 1)
-	local iconDot = newInst("Frame", {
-		Size = UDim2.fromOffset(6, 6),
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0.5, 0.5),
-		BackgroundColor3 = col,
-		BackgroundTransparency = 1,
-		BorderSizePixel = 0,
-		ZIndex = 126,
-		Parent = iconRing,
-	})
-	corner(99, iconDot)
+	local logoBox, logoRec = makeAnimatedLogo(inner, 34, 10, 124, UDim2.new(0, 0, 0.5, -17))
+	logoBox.BackgroundTransparency = 1
+	logoRec.rim.Transparency = 1
+	logoRec.sheen.BackgroundTransparency = 1
+	logoRec.fallbackTxt.TextTransparency = 1
+	logoRec.img.ImageTransparency = 1
 
 	local wrap = newInst("Frame", {
-		Size = UDim2.new(1, -46, 0, 0),
-		Position = UDim2.new(0, 42, 0, 0),
+		Size = UDim2.new(1, -48, 0, 0),
+		Position = UDim2.new(0, 44, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		BackgroundTransparency = 1,
 		ZIndex = 124,
@@ -1021,10 +995,11 @@ local function notify(title, content, col, dur)
 		tw(card, { Position = UDim2.new(0, 88, 0, 0), BackgroundTransparency = 1 }, d, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
 		tw(cardScale, { Scale = 0.93 }, d)
 		tw(cardStroke, { Transparency = 1 }, d)
-		tw(iconBox, { BackgroundTransparency = 1 }, d * 0.8)
-		tw(iconStroke, { Transparency = 1 }, d * 0.8)
-		tw(iconRingStroke, { Transparency = 1 }, d * 0.8)
-		tw(iconDot, { BackgroundTransparency = 1 }, d * 0.8)
+		tw(logoBox, { BackgroundTransparency = 1 }, d * 0.8)
+		tw(logoRec.rim, { Transparency = 1 }, d * 0.8)
+		tw(logoRec.sheen, { BackgroundTransparency = 1 }, d * 0.8)
+		tw(logoRec.fallbackTxt, { TextTransparency = 1 }, d * 0.8)
+		tw(logoRec.img, { ImageTransparency = 1 }, d * 0.8)
 		tw(titleLbl, { TextTransparency = 1 }, d * 0.8)
 		if bodyLbl then tw(bodyLbl, { TextTransparency = 1 }, d * 0.8) end
 		tw(timerTrack, { BackgroundTransparency = 1 }, d * 0.7)
@@ -1085,10 +1060,11 @@ local function notify(title, content, col, dur)
 	tw(card, { Position = UDim2.new(0, 0, 0, 0), BackgroundTransparency = C.isLight and 0.03 or 0.05 }, 0.38)
 	spring(cardScale, { Scale = 1 }, 0.4)
 	tw(cardStroke, { Transparency = C.isLight and 0.38 or 0.84 }, 0.32)
-	tw(iconBox, { BackgroundTransparency = 0.86 }, 0.32)
-	tw(iconStroke, { Transparency = 0.45 }, 0.32)
-	tw(iconRingStroke, { Transparency = 0.25 }, 0.32)
-	tw(iconDot, { BackgroundTransparency = 0 }, 0.32)
+	tw(logoBox, { BackgroundTransparency = 0 }, 0.32)
+	tw(logoRec.rim, { Transparency = 0.22 }, 0.32)
+	tw(logoRec.sheen, { BackgroundTransparency = 0.72 }, 0.32)
+	tw(logoRec.fallbackTxt, { TextTransparency = 0 }, 0.32)
+	tw(logoRec.img, { ImageTransparency = 0 }, 0.32)
 	tw(titleLbl, { TextTransparency = 0 }, 0.28)
 	if bodyLbl then tw(bodyLbl, { TextTransparency = 0.18 }, 0.32) end
 	tw(timerTrack, { BackgroundTransparency = 0.35 }, 0.3)
@@ -1817,10 +1793,11 @@ function AurixUI:CreateWindow(cfg)
 		table.clear(conns)
 	end
 
-	-- toggle key parsing
+	-- toggle key parsing (supports Keyboard & Gamepad KeyCodes)
 	local toggleKey
 	if type(cfg.ToggleUIKeybind) == "string" then
-		local ok, kc = pcall(function() return Enum.KeyCode[cfg.ToggleUIKeybind:upper()] end)
+		local ok, kc = pcall(function() return Enum.KeyCode[cfg.ToggleUIKeybind] end)
+		if not ok or not kc then ok, kc = pcall(function() return Enum.KeyCode[cfg.ToggleUIKeybind:upper()] end) end
 		toggleKey = ok and kc or Enum.KeyCode.N
 	elseif typeof(cfg.ToggleUIKeybind) == "EnumItem" then
 		toggleKey = cfg.ToggleUIKeybind
@@ -3373,7 +3350,8 @@ function AurixUI:CreateWindow(cfg)
 			tw(dragCosmetic, { BackgroundTransparency = 0.65 }, 0.44)
 		end)
 		track(UserInputService.InputBegan:Connect(function(i, gp)
-			if gp then return end
+			local isPad = i.UserInputType and tostring(i.UserInputType.Name):find("^Gamepad") ~= nil
+			if (gp and not isPad) or UserInputService:GetFocusedTextBox() ~= nil then return end
 			if i.KeyCode == toggleKey then
 				if hidden then showUI() else hideUI() end
 			end
@@ -4876,22 +4854,25 @@ function AurixUI:CreateWindow(cfg)
 			local curKey = cfg2.CurrentKey
 			if not curKey and typeof(cfg2.CurrentKeybind) == "EnumItem" then
 				curKey = cfg2.CurrentKeybind
-			elseif not curKey and type(cfg2.CurrentKeybind) == "string" then
+			elseif not curKey and type(cfg2.CurrentKeybind) == "string" and cfg2.CurrentKeybind ~= "" and cfg2.CurrentKeybind ~= "None" then
 				pcall(function() curKey = Enum.KeyCode[cfg2.CurrentKeybind] end)
 				if not curKey then
 					pcall(function() curKey = Enum.KeyCode[cfg2.CurrentKeybind:upper()] end)
+				end
+				if not curKey then
+					pcall(function() curKey = Enum.UserInputType[cfg2.CurrentKeybind] end)
 				end
 			end
 			local listening, listenAt = false, 0
 			if cfg2.Flag then flags[cfg2.Flag] = curKey and curKey.Name or "None" end
 
 			local row = makeRow(cfg2.Description and 52 or 44)
-			rowLabel(cfg2.Name or "Keybind", cfg2.Description, row, 128)
+			rowLabel(cfg2.Name or "Keybind", cfg2.Description, row, 144)
 			table.insert(allElements, { frame = row, name = cfg2.Name or "Keybind" })
 			if cfg2.Tooltip then attachTooltip(row, cfg2.Tooltip) end
 
 			local btn = newInst("TextButton", {
-				Size = UDim2.fromOffset(82, 28),
+				Size = UDim2.fromOffset(98, 28),
 				AnchorPoint = Vector2.new(1, 0.5),
 				Position = UDim2.new(1, -38, 0.5, 0),
 				BackgroundColor3 = C.inputBg,
@@ -4937,6 +4918,7 @@ function AurixUI:CreateWindow(cfg)
 			local function setKey(k, fire)
 				curKey = k
 				btn.Text = keyName()
+				fitSingleLineTextSize(btn, 90, 11, 8)
 				if cfg2.Flag then flags[cfg2.Flag] = keyName() end
 				for n, o in pairs(keyOwners) do if o.id == row then keyOwners[n] = nil end end
 				if k then
@@ -4956,6 +4938,7 @@ function AurixUI:CreateWindow(cfg)
 			btn.MouseButton1Click:Connect(function()
 				listening = true; listenAt = os.clock()
 				btn.Text = "..."
+				btn.TextSize = 11
 				btn.TextColor3 = C.yellow
 				tw(btnStroke, { Color = C.accent, Transparency = 0 }, 0.16)
 			end)
@@ -4968,16 +4951,23 @@ function AurixUI:CreateWindow(cfg)
 			track(UserInputService.InputBegan:Connect(function(i)
 				if not listening then return end
 				if os.clock() - listenAt < 0.12 then return end
-				if i.UserInputType == Enum.UserInputType.Keyboard then
+				local ut = i.UserInputType
+				local isPad = ut and tostring(ut.Name):find("^Gamepad") ~= nil
+				if ut == Enum.UserInputType.Keyboard then
 					listening = false
 					btn.TextColor3 = C.textLight
 					tw(btnStroke, { Color = C.rowStroke, Transparency = 0.35 }, 0.16)
 					if i.KeyCode == Enum.KeyCode.Escape then setKey(nil, true) else setKey(i.KeyCode, true) end
-				elseif i.UserInputType == Enum.UserInputType.MouseButton2 or i.UserInputType == Enum.UserInputType.MouseButton3 then
+				elseif isPad and i.KeyCode ~= Enum.KeyCode.Unknown and i.KeyCode ~= Enum.KeyCode.Thumbstick1 and i.KeyCode ~= Enum.KeyCode.Thumbstick2 then
 					listening = false
 					btn.TextColor3 = C.textLight
 					tw(btnStroke, { Color = C.rowStroke, Transparency = 0.35 }, 0.16)
-					setKey(i.UserInputType, true)
+					setKey(i.KeyCode, true)
+				elseif ut == Enum.UserInputType.MouseButton2 or ut == Enum.UserInputType.MouseButton3 then
+					listening = false
+					btn.TextColor3 = C.textLight
+					tw(btnStroke, { Color = C.rowStroke, Transparency = 0.35 }, 0.16)
+					setKey(ut, true)
 				end
 			end))
 
