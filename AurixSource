@@ -1924,6 +1924,19 @@ function AurixUI:CreateWindow(cfg)
 	local winStroke = stroke(C.surfaceStroke, 1, win, C.strokeTrans)
 	local uiScaleObj = newInst("UIScale", { Scale = uiScale, Parent = win })
 
+	local function bindScaledScrollCanvas(sf, layout, extraPad)
+		local function update()
+			if not sf or not sf.Parent or not layout then return end
+			local sc = math.max(uiScaleObj and uiScaleObj.Scale or 1, 0.2)
+			sf.CanvasSize = UDim2.new(0, 0, 0, math.ceil(layout.AbsoluteContentSize.Y / sc) + (extraPad or 0))
+		end
+		track(layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(update))
+		track(uiScaleObj:GetPropertyChangedSignal("Scale"):Connect(update))
+		track(sf:GetPropertyChangedSignal("AbsoluteSize"):Connect(update))
+		task.defer(update)
+		return update
+	end
+
 	local function paintWindowGradient()
 		if liveGradient then
 			local bot = C.isLight and C.bgBot:Lerp(C.accentFade, 0.22) or C.bgBot:Lerp(C.accentFade, 0.32)
@@ -2787,15 +2800,15 @@ function AurixUI:CreateWindow(cfg)
 		BorderSizePixel = 0,
 		ScrollBarThickness = 2,
 		ScrollBarImageColor3 = C.accentDim,
+		ScrollingDirection = Enum.ScrollingDirection.Y,
+		ElasticBehavior = Enum.ElasticBehavior.WhenScrollable,
 		CanvasSize = UDim2.new(0, 0, 0, 0),
 		ZIndex = 61,
 		Parent = profilePanel,
 	})
-	padding(12, 12, 12, 12, profScroll)
+	padding(12, 16, 12, 12, profScroll)
 	local profList = listLayout(profScroll, 8)
-	profList:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-		profScroll.CanvasSize = UDim2.new(0, 0, 0, profList.AbsoluteContentSize.Y + 24)
-	end)
+	bindScaledScrollCanvas(profScroll, profList, 28)
 
 	local profHead = newInst("Frame", { Size = UDim2.new(1, 0, 0, 44), BackgroundTransparency = 1, ZIndex = 61, Parent = profScroll })
 	local pAvaBg = newInst("Frame", { Size = UDim2.fromOffset(42, 42), BackgroundColor3 = C.bgRowTop, BorderSizePixel = 0, ZIndex = 62, Parent = profHead })
@@ -3070,7 +3083,8 @@ function AurixUI:CreateWindow(cfg)
 		profilePanel.Visible = true
 		profilePanel.BackgroundTransparency = 1
 		profilePanel.Size = UDim2.fromOffset(264, 0)
-		local targetH = math.min(profList.AbsoluteContentSize.Y + 26, math.max(170, winH - TOPBAR_H - 14))
+		local sc = math.max(uiScaleObj and uiScaleObj.Scale or 1, 0.2)
+		local targetH = math.min(math.ceil(profList.AbsoluteContentSize.Y / sc) + 28, math.max(170, winH - TOPBAR_H - 14))
 		tw(profilePanel, { Size = UDim2.fromOffset(264, targetH), BackgroundTransparency = 0 }, 0.34)
 	end
 	profBtn.MouseButton1Click:Connect(function()
@@ -3657,17 +3671,17 @@ function AurixUI:CreateWindow(cfg)
 			ScrollBarThickness = 3,
 			ScrollBarImageColor3 = C.accentDim,
 			ScrollBarImageTransparency = 0.45,
+			ScrollingDirection = Enum.ScrollingDirection.Y,
+			ElasticBehavior = Enum.ElasticBehavior.WhenScrollable,
 			CanvasSize = UDim2.new(0, 0, 0, 0),
 			ClipsDescendants = true,
 			LayoutOrder = tabCount,
 			ZIndex = 3,
 			Parent = pagesWrap,
 		})
-		padding(6, 26, 14, 14, tabPage)
+		padding(6, 42, 14, 14, tabPage)
 		local pageLayout = listLayout(tabPage, 8)
-		pageLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-			tabPage.CanvasSize = UDim2.new(0, 0, 0, pageLayout.AbsoluteContentSize.Y + 34)
-		end)
+		bindScaledScrollCanvas(tabPage, pageLayout, 52)
 		onTheme(function()
 			tabPage.ScrollBarImageColor3 = C.accentDim
 		end)
@@ -4405,12 +4419,15 @@ function AurixUI:CreateWindow(cfg)
 				BorderSizePixel = 0,
 				ScrollBarThickness = 2,
 				ScrollBarImageColor3 = C.accentDim,
+				ScrollingDirection = Enum.ScrollingDirection.Y,
+				ElasticBehavior = Enum.ElasticBehavior.WhenScrollable,
 				CanvasSize = UDim2.new(0, 0, 0, 0),
 				ZIndex = 6,
 				Parent = menuWrap,
 			})
 			padding(4, 4, 5, 5, optScroll)
 			local optLayout = listLayout(optScroll, 3)
+			local syncOptCanvas = bindScaledScrollCanvas(optScroll, optLayout, 10)
 
 			local optBtns = {}
 			local shownCount = 0
@@ -4517,7 +4534,7 @@ function AurixUI:CreateWindow(cfg)
 						Parent = optScroll,
 					})
 				end
-				optScroll.CanvasSize = UDim2.new(0, 0, 0, optLayout.AbsoluteContentSize.Y + 8)
+				syncOptCanvas()
 			end
 			buildOptions()
 
