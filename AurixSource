@@ -10,6 +10,7 @@ local RunService = game:GetService("RunService")
 local GuiService = game:GetService("GuiService")
 local TextService = game:GetService("TextService")
 local TeleportService = game:GetService("TeleportService")
+local MarketplaceService = game:GetService("MarketplaceService")
 
 if _G.__AurixUI_Running then
 	warn("[AurixUI] Already running - ignoring duplicate load.")
@@ -257,8 +258,11 @@ local saveItems = {}
 local keyOwners = {}
 local autoSave = false
 local autoSaveQueued = false
-local CONFIG_FOLDER = "AurixUI_Configs"
+local ROOT_CONFIG_FOLDER = "AurixUI_Configs"
+local CONFIG_FOLDER = ROOT_CONFIG_FOLDER
 local CONFIG_FILE = nil
+local ACTIVE_CONFIG_SLOT = nil
+local currentGameInfo = nil
 local savedSnapshot = nil
 local flagsDirty = false
 local dirtyListeners = {}
@@ -706,13 +710,282 @@ local function computeWindowFit(vp, manualScale)
 	return w, h, scale
 end
 
--- ==== CONFIG SAVE / LOAD (debounced autosave + event-driven dirty tracking) ====
+-- ==== CONFIG SAVE / LOAD (cross-teleport game matching + debounced autosave) ====
 local function ensureFolder(folder)
+	if not folder or folder == "" then return end
 	pcall(function()
-		if typeof(isfolder) == "function" and typeof(makefolder) == "function" then
-			if not isfolder(folder) then makefolder(folder) end
+		if typeof(isfolder) ~= "function" or typeof(makefolder) ~= "function" then return end
+		local norm = tostring(folder):gsub("\\", "/"):gsub("/+$", "")
+		local acc = ""
+		for part in norm:gmatch("[^/]+") do
+			acc = (acc == "") and part or (acc .. "/" .. part)
+			if not isfolder(acc) then makefolder(acc) end
 		end
 	end)
+end
+
+local function sanitizeSlotName(raw, fallback)
+	local clean = tostring(raw or ""):gsub("[^%w_%- ]", ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if clean == "" then return tostring(fallback or "Default") end
+	return clean
+end
+
+local function isGenericConfigFolder(f)
+	if type(f) ~= "string" or f == "" then return true end
+	local low = f:gsub("\\", "/"):gsub("/+$", ""):lower()
+	return low == "aurixui_configs" or low == "aurixhub" or low == "aurix_configs"
+end
+
+local function isGenericGameTitle(s)
+	if type(s) ~= "string" then return true end
+	local low = s:lower():gsub("^%s+", ""):gsub("%s+$", "")
+	if low == "" or #low < 2 then return true end
+	if low:match("^%d+$") then return true end
+	return low == "aurix hub" or low == "aurix" or low == "aurix ui"
+		or low == "loader" or low == "hub" or low == "window" or low == "main"
+		or low == "big hub" or low == "default" or low == "config" or low == "script"
+end
+
+local function cleanGameTitle(raw)
+	local s = tostring(raw or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	s = s:gsub("^[Aa][Uu][Rr][Ii][Xx]%s*[Hh][Uu][Bb]%s*[|%-%:%~]+%s*", "")
+	s = s:gsub("^[Aa][Uu][Rr][Ii][Xx]%s*[|%-%:%~]+%s*", "")
+	s = s:gsub("^%s+", ""):gsub("%s+$", "")
+	return s
+end
+
+local function stripModeTags(name)
+	local s = tostring(name or "")
+	s = s:gsub("%s*%b[]", ""):gsub("%s*%b()", "")
+	s = s:gsub("^%s+", ""):gsub("%s+$", "")
+	return s
+end
+
+local function slugifyGameName(name)
+	local s = stripModeTags(name):gsub("[^%w]+", "_"):gsub("^_+", ""):gsub("_+$", "")
+	if s == "" then s = "Game_" .. tostring(game.PlaceId or 0) end
+	if #s > 48 then s = s:sub(1, 48):gsub("_+$", "") end
+	return s
+end
+
+local function normalizeGameKey(name)
+	local base = stripModeTags(name):lower():gsub("[^%w]", "")
+	return base
+end
+
+local GAME_INDEX_FILE = ROOT_CONFIG_FOLDER .. "/game_index.json"
+
+local function readGameIndex()
+	local idx = { v = 1, games = {} }
+	pcall(function()
+		if typeof(readfile) ~= "function" then return end
+		local ok, raw = pcall(readfile, GAME_INDEX_FILE)
+		if not ok or type(raw) ~= "string" or raw == "" then return end
+		local ok2, data = pcall(function() return HttpService:JSONDecode(raw) end)
+		if ok2 and type(data) == "table" and type(data.games) == "table" then
+			idx = data
+			idx.v = tonumber(idx.v) or 1
+		end
+	end)
+	return idx
+end
+
+local function writeGameIndex(idx)
+	if type(idx) ~= "table" then return false end
+	ensureFolder(ROOT_CONFIG_FOLDER)
+	local ok = pcall(function()
+		if typeof(writefile) == "function" then
+			writefile(GAME_INDEX_FILE, HttpService:JSONEncode(idx))
+		end
+	end)
+	return ok
+end
+
+local function countMapKeys(t)
+	local n = 0
+	if type(t) == "table" then
+		for _ in pairs(t) do n = n + 1 end
+	end
+	return n
+end
+
+local function detectGameIdentity(cfg, cfgSaving)
+	local placeId = tonumber(game.PlaceId) or 0
+	local gameId = tonumber(game.GameId) or 0
+	local placeStr = placeId > 0 and tostring(placeId) or nil
+	local gameIdStr = gameId > 0 and tostring(gameId) or nil
+
+	local candidate = nil
+	if type(cfg.GameName) == "string" and not isGenericGameTitle(cfg.GameName) then
+		candidate = cleanGameTitle(cfg.GameName)
+	end
+	if not candidate or isGenericGameTitle(candidate) then
+		local fromName = cleanGameTitle(cfg.Name)
+		if not isGenericGameTitle(fromName) then candidate = fromName end
+	end
+	if (not candidate or isGenericGameTitle(candidate)) and type(cfgSaving) == "table" then
+		local fn = cleanGameTitle(cfgSaving.FileName)
+		if not isGenericGameTitle(fn) then candidate = fn end
+	end
+	if (not candidate or isGenericGameTitle(candidate)) and placeId > 0 then
+		local okM, info = pcall(function() return MarketplaceService:GetProductInfo(placeId) end)
+		if okM and type(info) == "table" and type(info.Name) == "string" and info.Name ~= "" then
+			local cleaned = stripModeTags(info.Name)
+			candidate = (cleaned ~= "") and cleaned or info.Name
+		end
+	end
+	if not candidate or candidate == "" then
+		if gameId > 0 then
+			candidate = "Universe " .. tostring(gameId)
+		elseif placeId > 0 then
+			candidate = "Place " .. tostring(placeId)
+		else
+			candidate = "Default Game"
+		end
+	end
+
+	local gameSlug = slugifyGameName(candidate)
+	local gameNorm = normalizeGameKey(candidate)
+	return {
+		gameName = candidate,
+		gameSlug = gameSlug,
+		gameNorm = gameNorm,
+		placeId = placeId,
+		gameId = gameId,
+		placeStr = placeStr,
+		gameIdStr = gameIdStr,
+	}
+end
+
+local function resolveGameRecord(cfg, cfgSaving)
+	local ident = detectGameIdentity(cfg, cfgSaving)
+	local idx = readGameIndex()
+	local games = idx.games
+	local matchedKey, matchedRec = nil, nil
+
+	-- 1) Match by Roblox Universe GameId (links TeleportService modes in same universe)
+	if ident.gameIdStr then
+		for k, rec in pairs(games) do
+			if type(rec) == "table" and type(rec.gameIds) == "table" and rec.gameIds[ident.gameIdStr] then
+				matchedKey, matchedRec = k, rec
+				break
+			end
+		end
+	end
+	-- 2) Match by exact PlaceId
+	if not matchedRec and ident.placeStr then
+		for k, rec in pairs(games) do
+			if type(rec) == "table" and type(rec.placeIds) == "table" and rec.placeIds[ident.placeStr] then
+				matchedKey, matchedRec = k, rec
+				break
+			end
+		end
+	end
+	-- 3) Match by normalized Game Name (links cross-universe teleports & mode places)
+	if not matchedRec and ident.gameNorm ~= "" and not isGenericGameTitle(ident.gameName) then
+		for k, rec in pairs(games) do
+			if type(rec) == "table" then
+				local rn = tostring(rec.gameNorm or "")
+				if (rn ~= "" and rn == ident.gameNorm) or (rec.gameSlug == ident.gameSlug) then
+					matchedKey, matchedRec = k, rec
+					break
+				end
+			end
+		end
+	end
+
+	local requestedFolder = type(cfgSaving) == "table" and cfgSaving.FolderName or nil
+	local dedicatedFolder = (type(requestedFolder) == "string" and not isGenericConfigFolder(requestedFolder)) and requestedFolder or nil
+
+	if not matchedRec then
+		matchedKey = ident.gameSlug
+		if games[matchedKey] and type(games[matchedKey]) == "table" then
+			matchedKey = ident.gameSlug .. "_" .. tostring(ident.gameId > 0 and ident.gameId or ident.placeId)
+		end
+		matchedRec = {
+			gameName = ident.gameName,
+			gameSlug = ident.gameSlug,
+			gameNorm = ident.gameNorm,
+			folder = dedicatedFolder or (ROOT_CONFIG_FOLDER .. "/Games/" .. ident.gameSlug),
+			gameIds = {},
+			placeIds = {},
+		}
+		games[matchedKey] = matchedRec
+	else
+		if not isGenericGameTitle(ident.gameName) then
+			matchedRec.gameName = ident.gameName
+			if ident.gameNorm ~= "" then matchedRec.gameNorm = ident.gameNorm end
+		end
+		if dedicatedFolder then
+			matchedRec.folder = dedicatedFolder
+		elseif isGenericConfigFolder(matchedRec.folder) then
+			matchedRec.folder = ROOT_CONFIG_FOLDER .. "/Games/" .. (matchedRec.gameSlug or ident.gameSlug)
+		end
+		if type(matchedRec.gameIds) ~= "table" then matchedRec.gameIds = {} end
+		if type(matchedRec.placeIds) ~= "table" then matchedRec.placeIds = {} end
+	end
+
+	if ident.gameIdStr then matchedRec.gameIds[ident.gameIdStr] = true end
+	if ident.placeStr then matchedRec.placeIds[ident.placeStr] = true end
+	matchedRec.updatedAt = os.time()
+
+	local resolvedFolder = dedicatedFolder or matchedRec.folder or (ROOT_CONFIG_FOLDER .. "/Games/" .. ident.gameSlug)
+	matchedRec.folder = resolvedFolder
+	writeGameIndex(idx)
+
+	ident.recordKey = matchedKey
+	ident.folder = resolvedFolder
+	ident.linkedPlaces = math.max(1, countMapKeys(matchedRec.placeIds))
+	ident.linkedUniverses = countMapKeys(matchedRec.gameIds)
+	return ident, matchedRec
+end
+
+local function updateGameRecordFields(patch)
+	if not currentGameInfo or not currentGameInfo.recordKey then return end
+	local idx = readGameIndex()
+	local rec = idx.games[currentGameInfo.recordKey]
+	if type(rec) ~= "table" then
+		rec = {
+			gameName = currentGameInfo.gameName,
+			gameSlug = currentGameInfo.gameSlug,
+			gameNorm = currentGameInfo.gameNorm,
+			folder = currentGameInfo.folder or CONFIG_FOLDER,
+			gameIds = {},
+			placeIds = {},
+		}
+		idx.games[currentGameInfo.recordKey] = rec
+	end
+	if type(rec.gameIds) ~= "table" then rec.gameIds = {} end
+	if type(rec.placeIds) ~= "table" then rec.placeIds = {} end
+	if currentGameInfo.gameIdStr then rec.gameIds[currentGameInfo.gameIdStr] = true end
+	if currentGameInfo.placeStr then rec.placeIds[currentGameInfo.placeStr] = true end
+	if type(patch) == "table" then
+		for k, v in pairs(patch) do rec[k] = v end
+	end
+	rec.updatedAt = os.time()
+	currentGameInfo.linkedPlaces = math.max(1, countMapKeys(rec.placeIds))
+	writeGameIndex(idx)
+end
+
+local function isConfigCompatible(data, gameInfo)
+	if type(data) ~= "table" then return false end
+	local meta = data._aurixMeta
+	if type(meta) ~= "table" or not gameInfo then return true end
+	if gameInfo.gameId and gameInfo.gameId > 0 and tonumber(meta.gameId) == gameInfo.gameId then
+		return true
+	end
+	if gameInfo.placeId and gameInfo.placeId > 0 and tonumber(meta.placeId) == gameInfo.placeId then
+		return true
+	end
+	local mn = tostring(meta.gameNorm or "")
+	if mn ~= "" and gameInfo.gameNorm ~= "" and mn == gameInfo.gameNorm then
+		return true
+	end
+	local ms = tostring(meta.gameSlug or "")
+	if ms ~= "" and gameInfo.gameSlug ~= "" and ms == gameInfo.gameSlug then
+		return true
+	end
+	return false
 end
 
 local function configPath(name, folder)
@@ -727,7 +1000,9 @@ local function configList(folder)
 		ensureFolder(dir)
 		for _, f in ipairs(listfiles(dir)) do
 			local name = f:match("([^/\\]+)%.json$")
-			if name and name ~= "session" then table.insert(out, name) end
+			if name and name ~= "session" and name ~= "game_index" and not name:match("^aurix_reexec") then
+				table.insert(out, name)
+			end
 		end
 	end)
 	table.sort(out)
@@ -782,19 +1057,36 @@ local function serialisable(v)
 	return false
 end
 
-local function collectFlags()
+local function collectFlags(slotName)
 	local data = {}
 	for flag, val in pairs(flags) do
 		if serialisable(val) then data[flag] = val end
 	end
+	if currentGameInfo then
+		data._aurixMeta = {
+			gameName = currentGameInfo.gameName,
+			gameSlug = currentGameInfo.gameSlug,
+			gameNorm = currentGameInfo.gameNorm,
+			gameId = currentGameInfo.gameId,
+			placeId = currentGameInfo.placeId,
+			slot = slotName or ACTIVE_CONFIG_SLOT,
+			updatedAt = os.time(),
+		}
+	end
 	return data
 end
 
-local function saveConfig(path, folder)
+local function saveConfig(path, folder, slotName)
 	if not path then return false end
-	ensureFolder(folder or CONFIG_FOLDER)
-	local ok = pcall(function() writefile(path, HttpService:JSONEncode(collectFlags())) end)
+	local targetDir = folder or path:match("^(.+)[/\\][^/\\]+$") or CONFIG_FOLDER
+	ensureFolder(targetDir)
+	local resolvedSlot = slotName or path:match("([^/\\]+)%.json$")
+	local ok = pcall(function() writefile(path, HttpService:JSONEncode(collectFlags(resolvedSlot))) end)
 	if ok then
+		if resolvedSlot and resolvedSlot ~= "" then
+			ACTIVE_CONFIG_SLOT = resolvedSlot
+			updateGameRecordFields({ lastSlot = resolvedSlot, folder = targetDir, autoSave = autoSave })
+		end
 		savedSnapshot = snapshotFlags()
 		flagsDirty = false
 		fireDirtyUpdate()
@@ -803,12 +1095,15 @@ local function saveConfig(path, folder)
 	return ok
 end
 
-local function readConfig(path)
+local function readConfig(path, checkGameMatch)
 	if not path then return nil end
 	local ok, raw = pcall(function() return readfile(path) end)
 	if not ok or not raw or raw == "" then return nil end
 	local ok2, data = pcall(function() return HttpService:JSONDecode(raw) end)
 	if not ok2 or type(data) ~= "table" then return nil end
+	if checkGameMatch and not isConfigCompatible(data, currentGameInfo) then
+		return nil
+	end
 	return data
 end
 
@@ -832,14 +1127,75 @@ end
 
 local function triggerAutoSave()
 	markFlagsDirty()
-	if not autoSave or not CONFIG_FILE or autoSaveQueued then return end
+	local targetPath = (ACTIVE_CONFIG_SLOT and ACTIVE_CONFIG_SLOT ~= "") and configPath(ACTIVE_CONFIG_SLOT, CONFIG_FOLDER) or CONFIG_FILE
+	if not autoSave or not targetPath or autoSaveQueued then return end
 	autoSaveQueued = true
 	task.delay(0.6, function()
 		autoSaveQueued = false
-		if autoSave and CONFIG_FILE then
-			pcall(saveConfig, CONFIG_FILE)
+		local saveTarget = (ACTIVE_CONFIG_SLOT and ACTIVE_CONFIG_SLOT ~= "") and configPath(ACTIVE_CONFIG_SLOT, CONFIG_FOLDER) or CONFIG_FILE
+		if autoSave and saveTarget then
+			pcall(saveConfig, saveTarget, CONFIG_FOLDER, ACTIVE_CONFIG_SLOT)
 		end
 	end)
+end
+
+local function resolveBestConfigData(gameInfo, gameRec, preferredSlot, defaultSlot)
+	local tried = {}
+	local function tryPath(p, checkMatch)
+		if not p or p == "" or tried[p] then return nil end
+		tried[p] = true
+		local data = readConfig(p, checkMatch)
+		if data then
+			return data, p:match("([^/\\]+)%.json$")
+		end
+		return nil
+	end
+
+	local folders = { CONFIG_FOLDER }
+	if type(gameRec) == "table" and type(gameRec.folder) == "string" and gameRec.folder ~= "" and gameRec.folder ~= CONFIG_FOLDER then
+		table.insert(folders, gameRec.folder)
+	end
+
+	local slots = {}
+	local function addSlot(s)
+		if type(s) == "string" and s ~= "" then
+			for _, ex in ipairs(slots) do if ex == s then return end end
+			table.insert(slots, s)
+		end
+	end
+	addSlot(preferredSlot)
+	if type(gameRec) == "table" then addSlot(gameRec.lastSlot) end
+	addSlot(defaultSlot)
+
+	for _, dir in ipairs(folders) do
+		for _, sl in ipairs(slots) do
+			local d, nm = tryPath(configPath(sl, dir), true)
+			if d then return d, nm end
+		end
+	end
+
+	-- Legacy fallback for unique non-generic filenames previously saved in ROOT_CONFIG_FOLDER
+	if type(defaultSlot) == "string" and not isGenericGameTitle(defaultSlot) then
+		local d, nm = tryPath(configPath(defaultSlot, ROOT_CONFIG_FOLDER), true)
+		if d then return d, nm end
+	end
+
+	-- Final scan inside this game's dedicated folder (most recently updated compatible slot)
+	if not isGenericConfigFolder(CONFIG_FOLDER) then
+		local bestData, bestName, bestTs = nil, nil, -1
+		for _, sl in ipairs(configList(CONFIG_FOLDER)) do
+			local d = readConfig(configPath(sl, CONFIG_FOLDER), true)
+			if d then
+				local ts = (type(d._aurixMeta) == "table" and tonumber(d._aurixMeta.updatedAt)) or 0
+				if ts >= bestTs then
+					bestData, bestName, bestTs = d, sl, ts
+				end
+			end
+		end
+		if bestData then return bestData, bestName end
+	end
+
+	return nil, nil
 end
 
 -- ==== TOOLTIPS ====
@@ -2085,20 +2441,31 @@ function AurixUI:CreateWindow(cfg)
 
 	local configSaving = cfg.ConfigurationSaving or {}
 	local configEnabled = configSaving.Enabled == true
-	local configFolder = configSaving.FolderName or CONFIG_FOLDER
-	local configFileName = configSaving.FileName or tostring(game.PlaceId)
+	local gameInfo, gameRecord = resolveGameRecord(cfg, configSaving)
+	currentGameInfo = gameInfo
+	local configFolder = gameInfo.folder
+	local rawFileName = configSaving.FileName
+	local configFileName = (type(rawFileName) == "string" and rawFileName ~= "") and sanitizeSlotName(rawFileName, gameInfo.gameSlug) or gameInfo.gameSlug
 	CONFIG_FOLDER = configFolder
 	CONFIG_FILE = configFolder .. "/" .. configFileName .. ".json"
+	ensureFolder(ROOT_CONFIG_FOLDER)
 	if configEnabled then ensureFolder(configFolder) end
 
-	-- session persistence (v2 migrates old bgEffect/liveGradient defaults cleanly to OFF)
-	local SESSION_FILE = configFolder .. "/session.json"
+	-- global UI session persistence (shared across games; v2 defaults bgEffect/liveGradient OFF)
+	local SESSION_FILE = ROOT_CONFIG_FOLDER .. "/session.json"
 	local sessionData = nil
 	do
-		local ok, raw = pcall(function() return readfile(SESSION_FILE) end)
-		if ok and raw and raw ~= "" then
-			local ok2, data = pcall(function() return HttpService:JSONDecode(raw) end)
-			if ok2 and type(data) == "table" then sessionData = data end
+		local function readJsonFile(p)
+			local ok, raw = pcall(function() return readfile(p) end)
+			if ok and type(raw) == "string" and raw ~= "" then
+				local ok2, data = pcall(function() return HttpService:JSONDecode(raw) end)
+				if ok2 and type(data) == "table" then return data end
+			end
+			return nil
+		end
+		sessionData = readJsonFile(SESSION_FILE)
+		if not sessionData and configFolder ~= ROOT_CONFIG_FOLDER then
+			sessionData = readJsonFile(configFolder .. "/session.json")
 		end
 	end
 	local isV2 = sessionData and tonumber(sessionData.v) ~= nil and tonumber(sessionData.v) >= 2
@@ -2138,21 +2505,38 @@ function AurixUI:CreateWindow(cfg)
 		showHUD = sessionData.showHUD == true
 	end
 
-	autoSave = cfg.AutoSave == true
-	if isV2 and sessionData.autoSave ~= nil then
+	-- per-game cross-teleport config settings (per-game record > explicit cfg > global session)
+	if type(gameRecord) == "table" and gameRecord.autoSave ~= nil then
+		autoSave = gameRecord.autoSave == true
+	elseif cfg.AutoSave ~= nil then
+		autoSave = cfg.AutoSave == true
+	elseif isV2 and sessionData.autoSave ~= nil then
 		autoSave = sessionData.autoSave == true
+	else
+		autoSave = false
 	end
-	local autoLoad = cfg.AutoLoad == true
-	if isV2 and sessionData.autoLoad ~= nil then
+	local autoLoad = false
+	if type(gameRecord) == "table" and gameRecord.autoLoad ~= nil then
+		autoLoad = gameRecord.autoLoad == true
+	elseif cfg.AutoLoad ~= nil then
+		autoLoad = cfg.AutoLoad == true
+	elseif isV2 and sessionData.autoLoad ~= nil then
 		autoLoad = sessionData.autoLoad == true
 	end
 	local autoLoadSlot = configFileName
-	if isV2 and type(sessionData.autoLoadSlot) == "string" and sessionData.autoLoadSlot ~= "" then
-		autoLoadSlot = sessionData.autoLoadSlot
+	if type(gameRecord) == "table" and type(gameRecord.autoLoadSlot) == "string" and gameRecord.autoLoadSlot ~= "" then
+		autoLoadSlot = gameRecord.autoLoadSlot
+	elseif type(gameRecord) == "table" and type(gameRecord.lastSlot) == "string" and gameRecord.lastSlot ~= "" then
+		autoLoadSlot = gameRecord.lastSlot
 	end
+	ACTIVE_CONFIG_SLOT = autoLoadSlot
 	local antiAfk = false
 	if isV2 and sessionData.antiAfk ~= nil then
 		antiAfk = sessionData.antiAfk == true
+	end
+	local anonymous = false
+	if isV2 and sessionData.anonymous ~= nil then
+		anonymous = sessionData.anonymous == true
 	end
 
 	local wantedTheme = tostring(cfg.Theme or (sessionData and sessionData.theme) or currentTheme):lower()
@@ -2597,7 +2981,7 @@ function AurixUI:CreateWindow(cfg)
 	local compactLayout = listLayout(compactBar, 6, Enum.FillDirection.Horizontal)
 	compactLayout.VerticalAlignment = Enum.VerticalAlignment.Center
 
-	-- topbar right action cluster: [Search] [Settings] [-] [v] [x]
+	-- topbar right action cluster: [Search] [Settings] [Profile] [-] [v] [x]
 	local actionBar = newInst("Frame", {
 		AnchorPoint = Vector2.new(1, 0.5),
 		Position = UDim2.new(1, -14, 0.5, 0),
@@ -2611,6 +2995,7 @@ function AurixUI:CreateWindow(cfg)
 	actionLayout.VerticalAlignment = Enum.VerticalAlignment.Center
 	actionLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
 
+	local actionButtons = {}
 	local function makeActionBtn(order, labelOrIcon, isIcon, isActiveFn)
 		local btn = newInst("TextButton", {
 			Size = UDim2.fromOffset(30, 30),
@@ -2674,15 +3059,67 @@ function AurixUI:CreateWindow(cfg)
 			end)
 		end
 		onTheme(paintIdle)
+		table.insert(actionButtons, btn)
 		return btn, img, bs, paintIdle
 	end
 
 	local searchOpen = false
+	local profileOpen = false
 	local searchBtn, searchIcon, _, paintSearchBtn = makeActionBtn(1, Icons.Search, true, function() return searchOpen end)
 	local settingsBtn, settingsIcon, _, paintSettingsBtn = makeActionBtn(2, Icons.Settings, true, function() return settingsOpen end)
-	local minBtn = makeActionBtn(3, "-", false)
-	local hideBtn = makeActionBtn(4, "v", false)
-	local closeBtn = makeActionBtn(5, "x", false)
+
+	-- circular topbar profile avatar button (matches classic Aurix topbar avatar)
+	local profBtn = newInst("ImageButton", {
+		Name = "AurixProfileBtn",
+		Size = UDim2.fromOffset(30, 30),
+		BackgroundColor3 = C.bgRowTop,
+		BackgroundTransparency = 0.2,
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+		Image = "",
+		ScaleType = Enum.ScaleType.Crop,
+		LayoutOrder = 3,
+		ZIndex = 6,
+		Parent = actionBar,
+	})
+	corner(99, profBtn)
+	local profStroke = stroke(C.rowStroke, 1.2, profBtn, 0.4)
+	local profFallback = newInst("TextLabel", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		Text = string.upper(string.sub(me.DisplayName or me.Name or "U", 1, 1)),
+		TextColor3 = C.textLight,
+		Font = Enum.Font.GothamBold,
+		TextSize = 12,
+		ZIndex = 7,
+		Parent = profBtn,
+	})
+	local function paintProfBtn()
+		if profileOpen then
+			profBtn.BackgroundColor3 = C.accentFade
+			profStroke.Color = C.accent
+			profStroke.Transparency = 0.08
+		else
+			profBtn.BackgroundColor3 = C.bgRowTop
+			profStroke.Color = C.rowStroke
+			profStroke.Transparency = 0.4
+		end
+		profFallback.TextColor3 = C.textLight
+	end
+	if not isMobDevice then
+		profBtn.MouseEnter:Connect(function()
+			tw(profStroke, { Color = C.accent, Transparency = 0.15 }, 0.14)
+		end)
+		profBtn.MouseLeave:Connect(function()
+			if not profileOpen then tw(profStroke, { Color = C.rowStroke, Transparency = 0.4 }, 0.16) end
+		end)
+	end
+	onTheme(paintProfBtn)
+	table.insert(actionButtons, profBtn)
+
+	local minBtn = makeActionBtn(4, "-", false)
+	local hideBtn = makeActionBtn(5, "v", false)
+	local closeBtn = makeActionBtn(6, "x", false)
 	minBtn.Visible = not macButtons
 	hideBtn.Visible = not macButtons
 	closeBtn.Visible = not macButtons
@@ -2692,14 +3129,24 @@ function AurixUI:CreateWindow(cfg)
 		minBtn.Visible = not macButtons
 		hideBtn.Visible = not macButtons
 		closeBtn.Visible = not macButtons
+		local tight = winW < 440
+		local bSz = tight and 26 or 30
+		local gap = tight and 4 or 6
+		actionBar.Size = UDim2.fromOffset(0, bSz)
+		actionLayout.Padding = UDim.new(0, gap)
+		for _, ab in ipairs(actionButtons) do
+			ab.Size = UDim2.fromOffset(bSz, bSz)
+		end
+		local visCount = macButtons and 3 or 6
 		local leftX = macButtons and 114 or 54
-		local rightRes = macButtons and 90 or 196
+		local rightRes = visCount * bSz + (visCount - 1) * gap + 22
 		local totalDeduct = leftX + rightRes
 		local logoPos = UDim2.new(0, macButtons and 74 or 14, 0.5, -16)
 		local titlePos = UDim2.new(0, leftX, 0, 0)
 		local titleSize = UDim2.new(1, -totalDeduct, 1, 0)
+		local compRight = macButtons and 26 or (3 * bSz + 2 * gap + 22)
 		local compPos = UDim2.new(0, leftX, 0.5, -16)
-		local compSize = UDim2.new(1, -(leftX + (macButtons and 26 or 124)), 0, 32)
+		local compSize = UDim2.new(1, -(leftX + compRight), 0, 32)
 		if animate and not reduceAnims then
 			tw(logoMark, { Position = logoPos }, 0.28)
 			tw(titleWrap, { Position = titlePos, Size = titleSize }, 0.28)
@@ -2711,7 +3158,7 @@ function AurixUI:CreateWindow(cfg)
 			compactBar.Position = compPos
 			compactBar.Size = compSize
 		end
-		local availW = math.max(96, winW - totalDeduct)
+		local availW = math.max(84, winW - totalDeduct)
 		fitSingleLineTextSize(titleLbl, availW, 14, 10)
 		fitSingleLineTextSize(subLbl, availW, 10, 8)
 		local okTb, tb = pcall(function() return TextService:GetTextSize(titleLbl.Text, titleLbl.TextSize, titleLbl.Font, Vector2.new(10000, 100)) end)
@@ -2895,7 +3342,7 @@ function AurixUI:CreateWindow(cfg)
 	-- search logic
 	local allElements = {}
 	local activeTab = nil
-	local closeSettings
+	local closeSettings, openProfile, closeProfile
 	local function runSearch(query)
 		query = query:lower():gsub("^%s*(.-)%s*$", "%1")
 		local hitsInActive = 0
@@ -2934,6 +3381,7 @@ function AurixUI:CreateWindow(cfg)
 	local function openSearch()
 		if searchOpen or minimized then return end
 		if settingsOpen and closeSettings then closeSettings(true) end
+		if profileOpen and closeProfile then closeProfile() end
 		searchOpen = true
 		paintSearchBtn()
 		if reduceAnims then
@@ -3009,7 +3457,8 @@ function AurixUI:CreateWindow(cfg)
 	local saveSession = nil
 	local tabCount = 0
 	local tabEntries = {}
-	local pendingRestoreTab = (sessionData and type(sessionData.tab) == "string" and sessionData.tab ~= "") and sessionData.tab or nil
+	local pendingRestoreTab = (type(gameRecord) == "table" and type(gameRecord.lastTab) == "string" and gameRecord.lastTab ~= "") and gameRecord.lastTab
+		or ((sessionData and type(sessionData.tab) == "string" and sessionData.tab ~= "") and sessionData.tab or nil)
 
 	local function clampCenterPos(x, y, curW, curH)
 		local vp = getViewport(screen)
@@ -3216,7 +3665,7 @@ function AurixUI:CreateWindow(cfg)
 
 	-- Shared Config Manager builder (used inside Settings AND Tab:CreateConfigManager)
 	local function buildConfigSlotsWidget(parentContainer, titleText, folderOverride)
-		local targetFolder = folderOverride or CONFIG_FOLDER
+		local targetFolder = (type(folderOverride) == "string" and not isGenericConfigFolder(folderOverride)) and folderOverride or CONFIG_FOLDER
 		local card = newInst("Frame", {
 			Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
 			BackgroundColor3 = C.bgRowTop, BorderSizePixel = 0, ZIndex = 4, Parent = parentContainer,
@@ -3321,9 +3770,8 @@ function AurixUI:CreateWindow(cfg)
 		end
 
 		saveBtn.MouseButton1Click:Connect(function()
-			local name = nameBox.Text:gsub("[^%w_%- ]", ""):gsub("^%s+", ""):gsub("%s+$", "")
-			if name == "" then name = configFileName end
-			if saveConfig(configPath(name, targetFolder), targetFolder) then
+			local name = sanitizeSlotName(nameBox.Text, configFileName)
+			if saveConfig(configPath(name, targetFolder), targetFolder, name) then
 				nameBox.Text = ""
 				notify("Config", name .. " saved", C.green)
 			else
@@ -3527,8 +3975,7 @@ function AurixUI:CreateWindow(cfg)
 			setBackStroke.Color = C.rowStroke
 		end)
 
-		-- Profile Card inside Settings
-		local anonymous = false
+		-- Profile Card inside Settings + Topbar Profile Popover (shared avatar & streamer mode)
 		local profCard = makeSettingsCard(60, false)
 		local pAvaBg = newInst("Frame", {
 			Size = UDim2.fromOffset(40, 40), Position = UDim2.new(0, 12, 0.5, -20),
@@ -3539,12 +3986,6 @@ function AurixUI:CreateWindow(cfg)
 			Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Image = "", ZIndex = 6, Parent = pAvaBg,
 		})
 		corner(11, pAvaImg)
-		task.spawn(function()
-			local ok, url = pcall(function()
-				return Players:GetUserThumbnailAsync(me.UserId, Enum.ThumbnailType.AvatarBust, Enum.ThumbnailSize.Size150x150)
-			end)
-			if ok and url and pAvaImg.Parent then pAvaImg.Image = url end
-		end)
 		local dispLbl = newInst("TextLabel", {
 			Size = UDim2.new(1, -156, 0, 18), Position = UDim2.new(0, 62, 0, 10),
 			BackgroundTransparency = 1, Text = me.DisplayName, TextColor3 = C.textMain,
@@ -3553,10 +3994,11 @@ function AurixUI:CreateWindow(cfg)
 		})
 		local execName = "Unknown"
 		if identifyexecutor then local ok, n = pcall(identifyexecutor); if ok and n then execName = tostring(n) end end
+		local devTag = isMobDevice and "Mobile" or "PC"
 		local userMetaLbl = newInst("TextLabel", {
 			Size = UDim2.new(1, -156, 0, 14), Position = UDim2.new(0, 62, 0, 31),
 			BackgroundTransparency = 1,
-			Text = "@" .. me.Name .. " | " .. execName .. " (" .. (isMobDevice and "Mobile" or "PC") .. ")",
+			Text = "@" .. me.Name .. " | " .. execName .. " (" .. devTag .. ")",
 			TextColor3 = C.textDim, Font = Enum.Font.Gotham, TextSize = 10,
 			TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
 			ZIndex = 5, Parent = profCard,
@@ -3567,21 +4009,245 @@ function AurixUI:CreateWindow(cfg)
 			Text = "", TextColor3 = C.accent, Font = Enum.Font.GothamBold, TextSize = 11,
 			TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 5, Parent = profCard,
 		})
-		local function updateClockText()
-			if anonymous then
-				clockLbl.Text = "--:--"
-			else
-				local t = os.date("*t")
-				local h = t.hour % 12; if h == 0 then h = 12 end
-				local ap = t.hour >= 12 and "PM" or "AM"
-				clockLbl.Text = string.format("%d:%02d %s", h, t.min, ap)
+
+		-- Floating Profile Popover toggled by topbar circular avatar button (profBtn)
+		local profilePanel = newInst("Frame", {
+			Name = "AurixProfilePanel",
+			AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.new(1, -14, 0, TOPBAR_H + 6),
+			Size = UDim2.fromOffset(252, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundColor3 = Color3.new(1, 1, 1),
+			BackgroundTransparency = 0.04,
+			BorderSizePixel = 0,
+			Visible = false,
+			ZIndex = 60,
+			Parent = win,
+		})
+		corner(14, profilePanel)
+		local ppGrad = vGrad(profilePanel, C.bgTop, C.bgBot, 120)
+		local ppStroke = stroke(C.surfaceStroke, 1, profilePanel, C.strokeTrans)
+		padding(12, 12, 12, 12, profilePanel)
+		listLayout(profilePanel, 8)
+
+		local ppHead = newInst("Frame", { Size = UDim2.new(1, 0, 0, 42), BackgroundTransparency = 1, ZIndex = 61, Parent = profilePanel })
+		local ppAvaBg = newInst("Frame", {
+			Size = UDim2.fromOffset(40, 40), Position = UDim2.new(0, 0, 0.5, -20),
+			BackgroundColor3 = C.inputBg, BorderSizePixel = 0, ZIndex = 62, Parent = ppHead,
+		})
+		corner(99, ppAvaBg)
+		local ppAvaStroke = stroke(C.accent, 1.2, ppAvaBg, 0.3)
+		local ppAvaImg = newInst("ImageLabel", {
+			Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Image = "", ZIndex = 63, Parent = ppAvaBg,
+		})
+		corner(99, ppAvaImg)
+		local ppDisp = newInst("TextLabel", {
+			Size = UDim2.new(1, -74, 0, 18), Position = UDim2.new(0, 48, 0, 2),
+			BackgroundTransparency = 1, Text = me.DisplayName, TextColor3 = C.textMain,
+			Font = Enum.Font.GothamBold, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 62, Parent = ppHead,
+		})
+		local ppHandle = newInst("TextLabel", {
+			Size = UDim2.new(1, -74, 0, 14), Position = UDim2.new(0, 48, 0, 22),
+			BackgroundTransparency = 1, Text = "@" .. me.Name, TextColor3 = C.textDim,
+			Font = Enum.Font.Gotham, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 62, Parent = ppHead,
+		})
+		local ppClose = newInst("TextButton", {
+			Size = UDim2.fromOffset(22, 22), Position = UDim2.new(1, -22, 0, 0),
+			BackgroundColor3 = C.inputBg, BorderSizePixel = 0, AutoButtonColor = false,
+			Text = "x", TextColor3 = C.textDim, Font = Enum.Font.GothamBold, TextSize = 11,
+			ZIndex = 62, Parent = ppHead,
+		})
+		corner(7, ppClose)
+
+		local ppInfoCard = newInst("Frame", {
+			Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundColor3 = C.bgRowTop, BorderSizePixel = 0, ZIndex = 61, Parent = profilePanel,
+		})
+		corner(10, ppInfoCard)
+		local ppInfoStroke = stroke(C.rowStroke, 1, ppInfoCard, 0.45)
+		padding(8, 8, 10, 10, ppInfoCard)
+		listLayout(ppInfoCard, 4)
+		local ppExecLbl = newInst("TextLabel", {
+			Size = UDim2.new(1, 0, 0, 14), BackgroundTransparency = 1,
+			Text = execName .. " (" .. devTag .. ")", TextColor3 = C.textLight,
+			Font = Enum.Font.GothamMedium, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 62, Parent = ppInfoCard,
+		})
+		local ppGameLbl = newInst("TextLabel", {
+			Size = UDim2.new(1, 0, 0, 14), BackgroundTransparency = 1,
+			Text = gameInfo.gameName .. " | Place " .. tostring(gameInfo.placeId), TextColor3 = C.textDim,
+			Font = Enum.Font.Gotham, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 62, Parent = ppInfoCard,
+		})
+		local ppTimeLbl = newInst("TextLabel", {
+			Size = UDim2.new(1, 0, 0, 14), BackgroundTransparency = 1,
+			Text = "", TextColor3 = C.accent,
+			Font = Enum.Font.GothamBold, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
+			ZIndex = 62, Parent = ppInfoCard,
+		})
+
+		local ppBtnRow = newInst("Frame", { Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1, ZIndex = 61, Parent = profilePanel })
+		local ppStreamBtn = newInst("TextButton", {
+			Size = UDim2.new(0.54, -3, 1, 0), Position = UDim2.new(0, 0, 0, 0),
+			BackgroundColor3 = C.inputBg, BorderSizePixel = 0, AutoButtonColor = false,
+			Text = "Streamer: Off", TextColor3 = C.textLight, Font = Enum.Font.GothamBold, TextSize = 10,
+			ZIndex = 62, Parent = ppBtnRow,
+		})
+		corner(8, ppStreamBtn)
+		local ppStreamStroke = stroke(C.rowStroke, 1, ppStreamBtn, 0.4)
+		local ppSetBtn = newInst("TextButton", {
+			Size = UDim2.new(0.46, -3, 1, 0), Position = UDim2.new(0.54, 3, 0, 0),
+			BackgroundColor3 = C.accentFade, BorderSizePixel = 0, AutoButtonColor = false,
+			Text = "Settings", TextColor3 = C.accent, Font = Enum.Font.GothamBold, TextSize = 10,
+			ZIndex = 62, Parent = ppBtnRow,
+		})
+		corner(8, ppSetBtn)
+		local ppSetStroke = stroke(C.accent, 1, ppSetBtn, 0.35)
+
+		-- Fetch player thumbnail once (shared across topbar profBtn, popover, and Settings)
+		local headshotLoaded = false
+		task.spawn(function()
+			local okH, hUrl = pcall(function()
+				return Players:GetUserThumbnailAsync(me.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
+			end)
+			if okH and hUrl and hUrl ~= "" then
+				headshotLoaded = true
+				if profBtn.Parent then
+					profBtn.Image = anonymous and "" or hUrl
+					profFallback.Visible = anonymous
+				end
+				if ppAvaImg.Parent then ppAvaImg.Image = hUrl end
+				if pAvaImg.Parent and pAvaImg.Image == "" then pAvaImg.Image = hUrl end
 			end
+			local okB, bUrl = pcall(function()
+				return Players:GetUserThumbnailAsync(me.UserId, Enum.ThumbnailType.AvatarBust, Enum.ThumbnailSize.Size150x150)
+			end)
+			if okB and bUrl and bUrl ~= "" then
+				if pAvaImg.Parent then pAvaImg.Image = bUrl end
+				if ppAvaImg.Parent and ppAvaImg.Image == "" then ppAvaImg.Image = bUrl end
+				if not headshotLoaded and profBtn.Parent then
+					headshotLoaded = true
+					profBtn.Image = anonymous and "" or bUrl
+					profFallback.Visible = anonymous
+				end
+			end
+		end)
+
+		local function formatClockText()
+			if anonymous then return "--:--" end
+			local t = os.date("*t")
+			local h = t.hour % 12; if h == 0 then h = 12 end
+			local ap = t.hour >= 12 and "PM" or "AM"
+			return string.format("%d:%02d %s", h, t.min, ap)
 		end
+		local function updateClockText()
+			local txt = formatClockText()
+			clockLbl.Text = txt
+			ppTimeLbl.Text = "Local Time: " .. txt
+		end
+
+		local setStreamerToggleUI = nil
+		local cachedTopAvatar = ""
+		local function applyAnonymousState(skipSession)
+			dispLbl.Text = anonymous and "Anonymous" or me.DisplayName
+			ppDisp.Text = anonymous and "Anonymous" or me.DisplayName
+			ppHandle.Text = anonymous and "@hidden" or ("@" .. me.Name)
+			userMetaLbl.Text = anonymous
+				and ("@hidden | " .. execName .. " (" .. devTag .. ")")
+				or ("@" .. me.Name .. " | " .. execName .. " (" .. devTag .. ")")
+			pAvaImg.Visible = not anonymous
+			ppAvaImg.Visible = not anonymous
+			if anonymous then
+				if profBtn.Image ~= "" then cachedTopAvatar = profBtn.Image end
+				profBtn.Image = ""
+				profFallback.Text = "?"
+				profFallback.Visible = true
+			else
+				if cachedTopAvatar ~= "" then profBtn.Image = cachedTopAvatar end
+				profFallback.Text = string.upper(string.sub(me.DisplayName or me.Name or "U", 1, 1))
+				profFallback.Visible = (profBtn.Image == "")
+			end
+			ppStreamBtn.Text = anonymous and "Streamer: On" or "Streamer: Off"
+			ppStreamBtn.TextColor3 = anonymous and C.accent or C.textLight
+			ppStreamStroke.Color = anonymous and C.accent or C.rowStroke
+			updateClockText()
+			if setStreamerToggleUI then setStreamerToggleUI(anonymous) end
+			if not skipSession and saveSession then saveSession() end
+		end
+
+		local profileClockGen = 0
+		openProfile = function()
+			if profileOpen or minimized or hidden then return end
+			if searchOpen then closeSearch() end
+			profileOpen = true
+			paintProfBtn()
+			updateClockText()
+			ppGameLbl.Text = gameInfo.gameName .. " | Place " .. tostring(gameInfo.placeId)
+			profilePanel.Visible = true
+			if not reduceAnims then
+				profilePanel.Position = UDim2.new(1, -14, 0, TOPBAR_H - 2)
+				profilePanel.BackgroundTransparency = 0.45
+				tw(profilePanel, { Position = UDim2.new(1, -14, 0, TOPBAR_H + 6), BackgroundTransparency = 0.04 }, 0.18)
+			else
+				profilePanel.Position = UDim2.new(1, -14, 0, TOPBAR_H + 6)
+				profilePanel.BackgroundTransparency = 0.04
+			end
+			profileClockGen = profileClockGen + 1
+			local myGen = profileClockGen
+			task.spawn(function()
+				while profileOpen and myGen == profileClockGen and not destroyed and profilePanel.Parent do
+					updateClockText()
+					task.wait(15)
+				end
+			end)
+		end
+		closeProfile = function()
+			if not profileOpen then return end
+			profileOpen = false
+			profileClockGen = profileClockGen + 1
+			paintProfBtn()
+			profilePanel.Visible = false
+		end
+		profBtn.MouseButton1Click:Connect(function()
+			if profileOpen then closeProfile() else openProfile() end
+		end)
+		ppClose.MouseButton1Click:Connect(closeProfile)
+		ppStreamBtn.MouseButton1Click:Connect(function()
+			anonymous = not anonymous
+			applyAnonymousState(false)
+		end)
+		ppSetBtn.MouseButton1Click:Connect(function()
+			closeProfile()
+			if openSettings then openSettings() end
+		end)
+
 		onTheme(function()
 			pAvaBg.BackgroundColor3 = C.inputBg
 			dispLbl.TextColor3 = C.textMain
 			userMetaLbl.TextColor3 = C.textDim
 			clockLbl.TextColor3 = C.accent
+			ppGrad.Color = ColorSequence.new(C.bgTop, C.bgBot)
+			ppStroke.Color = C.surfaceStroke
+			ppStroke.Transparency = C.strokeTrans
+			ppAvaBg.BackgroundColor3 = C.inputBg
+			ppAvaStroke.Color = C.accent
+			ppDisp.TextColor3 = C.textMain
+			ppHandle.TextColor3 = C.textDim
+			ppClose.BackgroundColor3 = C.inputBg
+			ppClose.TextColor3 = C.textDim
+			ppInfoCard.BackgroundColor3 = C.bgRowTop
+			ppInfoStroke.Color = C.rowStroke
+			ppExecLbl.TextColor3 = C.textLight
+			ppGameLbl.TextColor3 = C.textDim
+			ppTimeLbl.TextColor3 = C.accent
+			ppStreamBtn.BackgroundColor3 = C.inputBg
+			ppStreamBtn.TextColor3 = anonymous and C.accent or C.textLight
+			ppStreamStroke.Color = anonymous and C.accent or C.rowStroke
+			ppSetBtn.BackgroundColor3 = C.accentFade
+			ppSetBtn.TextColor3 = C.accent
+			ppSetStroke.Color = C.accent
 		end)
 
 		-- ==== SECTION: KEYBIND & WINDOW ====
@@ -3680,15 +4346,11 @@ function AurixUI:CreateWindow(cfg)
 		setHudToggleUI = makeSettingsToggle("Active HUD", "Show draggable overlay of active features", showHUD, function(v)
 			setHUDVisible(v)
 		end)
-		makeSettingsToggle("Streamer Mode", "Hide username and clock in settings", anonymous, function(v)
+		setStreamerToggleUI = makeSettingsToggle("Streamer Mode", "Hide username, avatar, and clock", anonymous, function(v)
 			anonymous = v
-			dispLbl.Text = anonymous and "Anonymous" or me.DisplayName
-			userMetaLbl.Text = anonymous
-				and ("@hidden | " .. execName .. " (" .. (isMobDevice and "Mobile" or "PC") .. ")")
-				or ("@" .. me.Name .. " | " .. execName .. " (" .. (isMobDevice and "Mobile" or "PC") .. ")")
-			pAvaImg.Visible = not anonymous
-			updateClockText()
+			applyAnonymousState(false)
 		end)
+		if anonymous then applyAnonymousState(true) end
 
 		-- UI Scale card
 		local scaleCard = makeSettingsCard(46, false)
@@ -3804,13 +4466,41 @@ function AurixUI:CreateWindow(cfg)
 		-- ==== SECTION: CONFIGS ====
 		makeSettingsSection("Configs")
 
-		makeSettingsToggle("Auto Save", "Automatically save changes to the current config", autoSave, function(v)
-			autoSave = v
-			if saveSession then saveSession() end
-			if autoSave and CONFIG_FILE then triggerAutoSave() end
+		-- Detected game & teleport mode link status card
+		local gameMatchCard = makeSettingsCard(48, false)
+		local gmTitle = newInst("TextLabel", {
+			Size = UDim2.new(1, -28, 0, 16), Position = UDim2.new(0, 14, 0, 8),
+			BackgroundTransparency = 1, Text = gameInfo.gameName, TextColor3 = C.textMain,
+			Font = Enum.Font.GothamBold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 5, Parent = gameMatchCard,
+		})
+		local gmSub = newInst("TextLabel", {
+			Size = UDim2.new(1, -28, 0, 14), Position = UDim2.new(0, 14, 0, 26),
+			BackgroundTransparency = 1, Text = "", TextColor3 = C.accent,
+			Font = Enum.Font.Gotham, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 5, Parent = gameMatchCard,
+		})
+		local function refreshGameMatchInfo()
+			local nModes = math.max(1, tonumber(gameInfo.linkedPlaces) or 1)
+			local modeTxt = nModes == 1 and "1 mode linked" or (tostring(nModes) .. " modes linked")
+			gmTitle.Text = gameInfo.gameName
+			gmSub.Text = "Place " .. tostring(gameInfo.placeId) .. " | " .. modeTxt
+		end
+		refreshGameMatchInfo()
+		onTheme(function()
+			gmTitle.TextColor3 = C.textMain
+			gmSub.TextColor3 = C.accent
 		end)
-		makeSettingsToggle("Auto Load on Start", "Load your chosen config slot automatically on startup", autoLoad, function(v)
+
+		makeSettingsToggle("Auto Save", "Save changes for this game across teleports and modes", autoSave, function(v)
+			autoSave = v
+			updateGameRecordFields({ autoSave = autoSave })
+			if saveSession then saveSession() end
+			if autoSave then triggerAutoSave() end
+		end)
+		makeSettingsToggle("Auto Load on Start", "Auto-load matching game config across modes and teleports", autoLoad, function(v)
 			autoLoad = v
+			updateGameRecordFields({ autoLoad = autoLoad })
 			if saveSession then saveSession() end
 		end)
 
@@ -3834,9 +4524,10 @@ function AurixUI:CreateWindow(cfg)
 		alBox.Focused:Connect(function() tw(alStroke, { Color = C.accent, Transparency = 0 }, 0.14) end)
 		alBox.FocusLost:Connect(function()
 			tw(alStroke, { Color = C.rowStroke, Transparency = 0.35 }, 0.14)
-			local clean = alBox.Text:gsub("[^%w_%- ]", ""):gsub("^%s+", ""):gsub("%s+$", "")
-			autoLoadSlot = clean ~= "" and clean or configFileName
+			autoLoadSlot = sanitizeSlotName(alBox.Text, configFileName)
+			ACTIVE_CONFIG_SLOT = autoLoadSlot
 			alBox.Text = autoLoadSlot
+			updateGameRecordFields({ autoLoadSlot = autoLoadSlot })
 			if saveSession then saveSession() end
 		end)
 		onTheme(function()
@@ -3853,7 +4544,7 @@ function AurixUI:CreateWindow(cfg)
 		local quickSaveBtn = newInst("TextButton", {
 			Size = UDim2.new(0.5, -4, 1, 0), Position = UDim2.new(0, 0, 0, 0),
 			BackgroundColor3 = C.bgRowTop, BorderSizePixel = 0, AutoButtonColor = false,
-			Text = "Save Default", TextColor3 = C.accent, Font = Enum.Font.GothamBold, TextSize = 11,
+			Text = "Save Config", TextColor3 = C.accent, Font = Enum.Font.GothamBold, TextSize = 11,
 			ZIndex = 5, Parent = quickCfgRow,
 		})
 		corner(10, quickSaveBtn)
@@ -3861,7 +4552,7 @@ function AurixUI:CreateWindow(cfg)
 		local quickLoadBtn = newInst("TextButton", {
 			Size = UDim2.new(0.5, -4, 1, 0), Position = UDim2.new(0.5, 4, 0, 0),
 			BackgroundColor3 = C.bgRowTop, BorderSizePixel = 0, AutoButtonColor = false,
-			Text = "Load Default", TextColor3 = C.textMain, Font = Enum.Font.GothamBold, TextSize = 11,
+			Text = "Load Config", TextColor3 = C.textMain, Font = Enum.Font.GothamBold, TextSize = 11,
 			ZIndex = 5, Parent = quickCfgRow,
 		})
 		corner(10, quickLoadBtn)
@@ -3871,14 +4562,20 @@ function AurixUI:CreateWindow(cfg)
 			quickLoadBtn.BackgroundColor3 = C.bgRowTop; quickLoadBtn.TextColor3 = C.textMain; qlStroke.Color = C.rowStroke
 		end)
 		quickSaveBtn.MouseButton1Click:Connect(function()
-			local slot = autoLoadSlot ~= "" and autoLoadSlot or configFileName
-			local ok = saveConfig(configPath(slot))
+			local slot = (autoLoadSlot ~= "" and autoLoadSlot) or configFileName
+			ACTIVE_CONFIG_SLOT = slot
+			local ok = saveConfig(configPath(slot, CONFIG_FOLDER), CONFIG_FOLDER, slot)
+			refreshGameMatchInfo()
 			notify("Config", ok and ("Saved " .. slot) or "Save failed", ok and C.green or C.red)
 		end)
 		quickLoadBtn.MouseButton1Click:Connect(function()
-			local slot = autoLoadSlot ~= "" and autoLoadSlot or configFileName
-			local ok = applyConfig(readConfig(configPath(slot)))
-			if ok then showConfigBanner(win) else notify("Config", "No save found for " .. slot, C.red) end
+			local data, foundSlot = resolveBestConfigData(gameInfo, gameRecord, autoLoadSlot, configFileName)
+			if data and applyConfig(data) then
+				if foundSlot and foundSlot ~= "" then ACTIVE_CONFIG_SLOT = foundSlot end
+				showConfigBanner(win)
+			else
+				notify("Config", "No save found for " .. gameInfo.gameName, C.red)
+			end
 		end)
 
 		local _, refreshSettingsConfigs = buildConfigSlotsWidget(settingsPage, "Config Slots", nil)
@@ -3928,10 +4625,12 @@ function AurixUI:CreateWindow(cfg)
 			if settingsOpen then return end
 			if minimized and setCompact then setCompact(false) end
 			if searchOpen then closeSearch() end
+			if profileOpen and closeProfile then closeProfile() end
 			settingsOpen = true
 			paintSettingsBtn()
 			if activeTab and activeTab.paintSelected then activeTab.paintSelected(false) end
 			refreshScaleReadout()
+			refreshGameMatchInfo()
 			refreshSettingsConfigs()
 			updateClockText()
 			showPage(settingsPage, false, 1)
@@ -3979,12 +4678,14 @@ function AurixUI:CreateWindow(cfg)
 		if on then
 			if searchOpen then closeSearch() end
 			if settingsOpen then closeSettings(true) end
+			if profileOpen and closeProfile then closeProfile() end
 			tabBar.Visible = false
 			pagesWrap.Visible = false
 			bottomFade.Visible = false
 			titleWrap.Visible = false
 			searchBtn.Visible = false
 			settingsBtn.Visible = false
+			profBtn.Visible = false
 			compactBar.Visible = true
 			minBtn.Text = "+"
 			tw(win, { Size = UDim2.fromOffset(winW, TOPBAR_H) }, 0.28)
@@ -3994,6 +4695,7 @@ function AurixUI:CreateWindow(cfg)
 			titleWrap.Visible = true
 			searchBtn.Visible = true
 			settingsBtn.Visible = true
+			profBtn.Visible = true
 			tabBar.Visible = true
 			pagesWrap.Visible = true
 			bottomFade.Visible = not reduceAnims
@@ -4025,39 +4727,39 @@ function AurixUI:CreateWindow(cfg)
 		Parent = screen,
 	})
 	corner(99, showPrompt)
-	local pillGrad = vGrad(showPrompt, C.bgTop, C.bgBot, 110)
-	local pillStroke = stroke(C.surfaceStroke, 1, showPrompt, C.strokeTrans)
-
-	makeAnimatedLogo(
-		showPrompt, 28, 99, 501,
-		UDim2.new(0, 8, 0.5, -14),
-		function() return showPrompt.Visible end,
-		false
-	)
 	local pillW = 178
+	local pillSub
 	do
+		local pillGrad = vGrad(showPrompt, C.bgTop, C.bgBot, 110)
+		local pillStroke = stroke(C.surfaceStroke, 1, showPrompt, C.strokeTrans)
+		makeAnimatedLogo(
+			showPrompt, 28, 99, 501,
+			UDim2.new(0, 8, 0.5, -14),
+			function() return showPrompt.Visible end,
+			false
+		)
 		local okP, pb = pcall(function() return TextService:GetTextSize(showName, 12, Enum.Font.GothamBold, Vector2.new(1000, 30)) end)
 		if okP and pb then pillW = math.clamp(math.ceil(pb.X) + 58, 178, 270) end
+		local pillTitle = newInst("TextLabel", {
+			Size = UDim2.new(1, -50, 0, 16), Position = UDim2.new(0, 44, 0, 6),
+			BackgroundTransparency = 1, Text = showName, TextColor3 = C.textMain,
+			Font = Enum.Font.GothamBold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.None, ZIndex = 501, Parent = showPrompt,
+		})
+		pillSub = newInst("TextLabel", {
+			Size = UDim2.new(1, -50, 0, 12), Position = UDim2.new(0, 44, 0, 23),
+			BackgroundTransparency = 1, Text = "Tap to show", TextColor3 = C.textDim,
+			Font = Enum.Font.Gotham, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
+			ZIndex = 501, Parent = showPrompt,
+		})
+		onTheme(function()
+			pillGrad.Color = ColorSequence.new(C.bgTop, C.bgBot)
+			pillStroke.Color = C.surfaceStroke
+			pillStroke.Transparency = C.strokeTrans
+			pillTitle.TextColor3 = C.textMain
+			pillSub.TextColor3 = C.textDim
+		end)
 	end
-	local pillTitle = newInst("TextLabel", {
-		Size = UDim2.new(1, -50, 0, 16), Position = UDim2.new(0, 44, 0, 6),
-		BackgroundTransparency = 1, Text = showName, TextColor3 = C.textMain,
-		Font = Enum.Font.GothamBold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left,
-		TextTruncate = Enum.TextTruncate.None, ZIndex = 501, Parent = showPrompt,
-	})
-	local pillSub = newInst("TextLabel", {
-		Size = UDim2.new(1, -50, 0, 12), Position = UDim2.new(0, 44, 0, 23),
-		BackgroundTransparency = 1, Text = "Tap to show", TextColor3 = C.textDim,
-		Font = Enum.Font.Gotham, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
-		ZIndex = 501, Parent = showPrompt,
-	})
-	onTheme(function()
-		pillGrad.Color = ColorSequence.new(C.bgTop, C.bgBot)
-		pillStroke.Color = C.surfaceStroke
-		pillStroke.Transparency = C.strokeTrans
-		pillTitle.TextColor3 = C.textMain
-		pillSub.TextColor3 = C.textDim
-	end)
 
 	-- FPS/ping readout ONLY connects Heartbeat while hidden pill is actually visible
 	local function stopPillFps()
@@ -4086,6 +4788,7 @@ function AurixUI:CreateWindow(cfg)
 		if hidden or animating then return end
 		hidden = true
 		if searchOpen then closeSearch() end
+		if profileOpen and closeProfile then closeProfile() end
 		if activeKeyCapture then cancelKeyCapture() end
 		hideTooltip()
 		syncFxDriver()
@@ -4210,7 +4913,7 @@ function AurixUI:CreateWindow(cfg)
 	closeBtn.MouseButton1Click:Connect(requestClose)
 	dotRed.MouseButton1Click:Connect(requestClose)
 
-	-- debounced session save (v2 schema)
+	-- debounced session save (v2 global UI prefs + per-game teleport index)
 	local sessionQueued = false
 	saveSession = function()
 		if sessionQueued or destroyed then return end
@@ -4218,14 +4921,15 @@ function AurixUI:CreateWindow(cfg)
 		task.delay(0.7, function()
 			sessionQueued = false
 			if destroyed then return end
+			local curTabName = activeTab and tostring(activeTab.tabName) or nil
 			pcall(function()
-				ensureFolder(configFolder)
+				ensureFolder(ROOT_CONFIG_FOLDER)
 				writefile(SESSION_FILE, HttpService:JSONEncode({
 					v = 2,
 					xs = win.Position.X.Scale, xo = win.Position.X.Offset,
 					ys = win.Position.Y.Scale, yo = win.Position.Y.Offset,
 					dragged = userDragged,
-					tab = activeTab and tostring(activeTab.tabName) or nil,
+					tab = curTabName,
 					scale = uiScale, manualScale = manualScale ~= nil,
 					theme = currentTheme, compact = minimized,
 					macButtons = macButtons,
@@ -4238,10 +4942,32 @@ function AurixUI:CreateWindow(cfg)
 					autoLoad = autoLoad,
 					autoLoadSlot = autoLoadSlot,
 					antiAfk = antiAfk,
+					anonymous = anonymous,
 				}))
 			end)
+			pcall(updateGameRecordFields, {
+				lastTab = curTabName,
+				autoSave = autoSave,
+				autoLoad = autoLoad,
+				autoLoadSlot = autoLoadSlot,
+			})
 		end)
 	end
+
+	-- flush dirty auto-save immediately if TeleportService starts moving the player to another mode
+	pcall(function()
+		if me and me.OnTeleport then
+			track(me.OnTeleport:Connect(function(state)
+				if destroyed then return end
+				if state == Enum.TeleportState.Started or state == Enum.TeleportState.InProgress then
+					if autoSave and isDirty() then
+						local slot = (ACTIVE_CONFIG_SLOT and ACTIVE_CONFIG_SLOT ~= "") and ACTIVE_CONFIG_SLOT or configFileName
+						pcall(saveConfig, configPath(slot, CONFIG_FOLDER), CONFIG_FOLDER, slot)
+					end
+				end
+			end))
+		end
+	end)
 
 	-- restore dragged window position & compact state safely
 	if sessionData then
@@ -4290,13 +5016,13 @@ function AurixUI:CreateWindow(cfg)
 			syncLiveGradient()
 			syncLogoDriver()
 			-- autoload if enabled and script didn't already call LoadConfiguration()
-			if autoLoad and not configLoadedOnce then
+			if configEnabled and autoLoad and not configLoadedOnce then
 				task.delay(0.6, function()
 					if destroyed or configLoadedOnce or not autoLoad then return end
-					local slot = autoLoadSlot ~= "" and autoLoadSlot or configFileName
-					local data = readConfig(configPath(slot))
+					local data, foundSlot = resolveBestConfigData(gameInfo, gameRecord, autoLoadSlot, configFileName)
 					if data then
 						configLoadedOnce = true
+						if foundSlot and foundSlot ~= "" then ACTIVE_CONFIG_SLOT = foundSlot end
 						applyConfig(data)
 						showConfigBanner(win)
 					end
@@ -4326,186 +5052,186 @@ function AurixUI:CreateWindow(cfg)
 		revealWindow()
 	end
 
-	-- ==== ACTIVE FEATURES HUD ====
-	local hudItems, hudPills = {}, {}
-	local hudPanel, hudList, hudCount, hudEmpty, hudCtrl = nil, nil, nil, nil, nil
+	-- ==== ACTIVE FEATURES HUD (scoped in IIFE to keep CreateWindow well under 200 registers) ====
+	local hudRegister, buildHUD, refreshHUD, getHUDCtrl = (function()
+		local hudItems, hudPills = {}, {}
+		local hudPanel, hudList, hudCount, hudEmpty, hudCtrl = nil, nil, nil, nil, nil
 
-	local function hudEnabledCount()
-		local n = 0
-		for _, it in pairs(hudItems) do if it.get and it.get() then n = n + 1 end end
-		return n
-	end
+		local function hudEnabledCount()
+			local n = 0
+			for _, it in pairs(hudItems) do if it.get and it.get() then n = n + 1 end end
+			return n
+		end
 
-	local function refreshHUD()
-		if not hudPanel or not showHUD then return end
-		local keys = {}
-		for k in pairs(hudItems) do table.insert(keys, k) end
-		table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
-		for _, key in ipairs(keys) do
-			local item = hudItems[key]
-			local on = item.get and item.get() or false
-			local pill = hudPills[key]
-			if on and not pill then
-				local p = newInst("TextButton", {
-					Name = "Pill", Size = UDim2.new(1, 0, 0, 28),
-					BackgroundColor3 = C.bgRowTop, BorderSizePixel = 0, Text = "",
-					AutoButtonColor = false, ZIndex = 21, BackgroundTransparency = reduceAnims and 0 or 1, Parent = hudList,
-				})
-				corner(9, p); stroke(C.rowStroke, 1, p, 0.4)
-				local dot = newInst("Frame", {
-					Size = UDim2.fromOffset(6, 6), Position = UDim2.new(0, 9, 0.5, -3),
-					BackgroundColor3 = C.green, BorderSizePixel = 0, ZIndex = 22, Parent = p,
-				}); corner(99, dot)
-				newInst("TextLabel", {
-					Size = UDim2.new(1, -44, 1, 0), Position = UDim2.new(0, 21, 0, 0),
-					BackgroundTransparency = 1, Text = item.name or tostring(key), TextColor3 = C.textMain,
-					TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
-					Font = Enum.Font.GothamBold, TextSize = 11, ZIndex = 22, Parent = p,
-				})
-				local vv = type(item.value) == "function" and item.value() or item.value
-				if vv and vv ~= "" then
-					newInst("TextLabel", {
-						Name = "AurixHudValue", Size = UDim2.new(0, 48, 0, 16),
-						Position = UDim2.new(1, -56, 0.5, -8), BackgroundTransparency = 1,
-						Text = tostring(vv), TextColor3 = C.accent,
-						TextXAlignment = Enum.TextXAlignment.Right, Font = Enum.Font.Gotham, TextSize = 9.5,
-						ZIndex = 22, Parent = p,
+		local function refreshHUDInner()
+			if not hudPanel or not showHUD then return end
+			local keys = {}
+			for k in pairs(hudItems) do table.insert(keys, k) end
+			table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+			for _, key in ipairs(keys) do
+				local item = hudItems[key]
+				local on = item.get and item.get() or false
+				local pill = hudPills[key]
+				if on and not pill then
+					local p = newInst("TextButton", {
+						Name = "Pill", Size = UDim2.new(1, 0, 0, 28),
+						BackgroundColor3 = C.bgRowTop, BorderSizePixel = 0, Text = "",
+						AutoButtonColor = false, ZIndex = 21, BackgroundTransparency = reduceAnims and 0 or 1, Parent = hudList,
 					})
+					corner(9, p); stroke(C.rowStroke, 1, p, 0.4)
+					local dot = newInst("Frame", {
+						Size = UDim2.fromOffset(6, 6), Position = UDim2.new(0, 9, 0.5, -3),
+						BackgroundColor3 = C.green, BorderSizePixel = 0, ZIndex = 22, Parent = p,
+					}); corner(99, dot)
+					newInst("TextLabel", {
+						Size = UDim2.new(1, -44, 1, 0), Position = UDim2.new(0, 21, 0, 0),
+						BackgroundTransparency = 1, Text = item.name or tostring(key), TextColor3 = C.textMain,
+						TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+						Font = Enum.Font.GothamBold, TextSize = 11, ZIndex = 22, Parent = p,
+					})
+					local vv = type(item.value) == "function" and item.value() or item.value
+					if vv and vv ~= "" then
+						newInst("TextLabel", {
+							Name = "AurixHudValue", Size = UDim2.new(0, 48, 0, 16),
+							Position = UDim2.new(1, -56, 0.5, -8), BackgroundTransparency = 1,
+							Text = tostring(vv), TextColor3 = C.accent,
+							TextXAlignment = Enum.TextXAlignment.Right, Font = Enum.Font.Gotham, TextSize = 9.5,
+							ZIndex = 22, Parent = p,
+						})
+					end
+					p.MouseButton1Click:Connect(function()
+						if item.set then item.set(false) end
+						refreshHUDInner()
+					end)
+					hudPills[key] = p
+					if not reduceAnims then tw(p, { BackgroundTransparency = 0 }, 0.18) end
+				elseif not on and pill then
+					hudPills[key] = nil
+					local dying = pill
+					if reduceAnims then
+						if dying.Parent then dying:Destroy() end
+					else
+						tw(dying, { BackgroundTransparency = 1 }, 0.14)
+						task.delay(0.16, function() if dying.Parent then dying:Destroy() end end)
+					end
+				elseif on and pill and item.value then
+					local v = pill:FindFirstChild("AurixHudValue", true)
+					if v then v.Text = tostring(type(item.value) == "function" and item.value() or item.value) end
 				end
-				p.MouseButton1Click:Connect(function()
-					if item.set then item.set(false) end
-					refreshHUD()
-				end)
-				hudPills[key] = p
-				if not reduceAnims then tw(p, { BackgroundTransparency = 0 }, 0.18) end
-			elseif not on and pill then
-				hudPills[key] = nil
-				local dying = pill
-				if reduceAnims then
-					if dying.Parent then dying:Destroy() end
-				else
-					tw(dying, { BackgroundTransparency = 1 }, 0.14)
-					task.delay(0.16, function() if dying.Parent then dying:Destroy() end end)
-				end
-			elseif on and pill and item.value then
-				local v = pill:FindFirstChild("AurixHudValue", true)
-				if v then v.Text = tostring(type(item.value) == "function" and item.value() or item.value) end
+			end
+			local n = hudEnabledCount()
+			if hudCount then hudCount.Text = tostring(n) .. " ON" end
+			if n == 0 and not hudEmpty then
+				hudEmpty = newInst("TextLabel", {
+					Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1,
+					Text = "Nothing active", TextColor3 = C.textDim,
+					Font = Enum.Font.Gotham, TextSize = 10, ZIndex = 21, Parent = hudList,
+				})
+			elseif n > 0 and hudEmpty then
+				hudEmpty:Destroy(); hudEmpty = nil
 			end
 		end
-		local n = hudEnabledCount()
-		if hudCount then hudCount.Text = tostring(n) .. " ON" end
-		if n == 0 and not hudEmpty then
-			hudEmpty = newInst("TextLabel", {
-				Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1,
-				Text = "Nothing active", TextColor3 = C.textDim,
-				Font = Enum.Font.Gotham, TextSize = 10, ZIndex = 21, Parent = hudList,
+
+		local function buildHUDInner(hcfg)
+			if hudCtrl then return hudCtrl end
+			hcfg = hcfg or {}
+			hudPanel = newInst("Frame", {
+				Name = "AurixHUD", Size = UDim2.new(0, 204, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+				Position = hcfg.Position or UDim2.new(1, -220, 0, 18),
+				BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.06,
+				BorderSizePixel = 0, ZIndex = 20, Parent = screen,
 			})
-		elseif n > 0 and hudEmpty then
-			hudEmpty:Destroy(); hudEmpty = nil
-		end
-	end
+			corner(14, hudPanel)
+			local hg = vGrad(hudPanel, C.bgTop, C.bgBot, 120)
+			local hs = stroke(C.surfaceStroke, 1, hudPanel, C.strokeTrans)
+			onTheme(function()
+				hg.Color = ColorSequence.new(C.bgTop, C.bgBot)
+				hs.Color = C.surfaceStroke
+				hs.Transparency = C.strokeTrans
+			end)
 
-	local function buildHUD(hcfg)
-		hcfg = hcfg or {}
-		hudPanel = newInst("Frame", {
-			Name = "AurixHUD", Size = UDim2.new(0, 204, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
-			Position = hcfg.Position or UDim2.new(1, -220, 0, 18),
-			BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.06,
-			BorderSizePixel = 0, ZIndex = 20, Parent = screen,
-		})
-		corner(14, hudPanel)
-		local hg = vGrad(hudPanel, C.bgTop, C.bgBot, 120)
-		local hs = stroke(C.surfaceStroke, 1, hudPanel, C.strokeTrans)
-		onTheme(function()
-			hg.Color = ColorSequence.new(C.bgTop, C.bgBot)
-			hs.Color = C.surfaceStroke
-			hs.Transparency = C.strokeTrans
-		end)
+			local header = newInst("Frame", { Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1, ZIndex = 21, Parent = hudPanel })
+			local dot = newInst("Frame", {
+				Size = UDim2.fromOffset(6, 6), Position = UDim2.new(0, 10, 0.5, -3),
+				BackgroundColor3 = C.accent, BorderSizePixel = 0, ZIndex = 22, Parent = header,
+			}); corner(99, dot)
+			newInst("TextLabel", {
+				Size = UDim2.new(0, 76, 1, 0), Position = UDim2.new(0, 22, 0, 0),
+				BackgroundTransparency = 1, Text = "ACTIVE", TextColor3 = C.textDim,
+				TextXAlignment = Enum.TextXAlignment.Left, Font = Enum.Font.GothamBold, TextSize = 9, ZIndex = 22, Parent = header,
+			})
+			hudCount = newInst("TextLabel", {
+				Size = UDim2.new(0, 50, 1, 0), Position = UDim2.new(1, -60, 0, 0),
+				BackgroundTransparency = 1, Text = "0 ON", TextColor3 = C.accent,
+				TextXAlignment = Enum.TextXAlignment.Right, Font = Enum.Font.GothamBold, TextSize = 9, ZIndex = 22, Parent = header,
+			})
+			hudList = newInst("Frame", {
+				Size = UDim2.new(1, 0, 0, 0), Position = UDim2.new(0, 0, 0, 30),
+				AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, ZIndex = 21, Parent = hudPanel,
+			})
+			listLayout(hudList, 5); padding(4, 8, 7, 7, hudList)
 
-		local header = newInst("Frame", { Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1, ZIndex = 21, Parent = hudPanel })
-		local dot = newInst("Frame", {
-			Size = UDim2.fromOffset(6, 6), Position = UDim2.new(0, 10, 0.5, -3),
-			BackgroundColor3 = C.accent, BorderSizePixel = 0, ZIndex = 22, Parent = header,
-		}); corner(99, dot)
-		newInst("TextLabel", {
-			Size = UDim2.new(0, 76, 1, 0), Position = UDim2.new(0, 22, 0, 0),
-			BackgroundTransparency = 1, Text = "ACTIVE", TextColor3 = C.textDim,
-			TextXAlignment = Enum.TextXAlignment.Left, Font = Enum.Font.GothamBold, TextSize = 9, ZIndex = 22, Parent = header,
-		})
-		hudCount = newInst("TextLabel", {
-			Size = UDim2.new(0, 50, 1, 0), Position = UDim2.new(1, -60, 0, 0),
-			BackgroundTransparency = 1, Text = "0 ON", TextColor3 = C.accent,
-			TextXAlignment = Enum.TextXAlignment.Right, Font = Enum.Font.GothamBold, TextSize = 9, ZIndex = 22, Parent = header,
-		})
-		hudList = newInst("Frame", {
-			Size = UDim2.new(1, 0, 0, 0), Position = UDim2.new(0, 0, 0, 30),
-			AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, ZIndex = 21, Parent = hudPanel,
-		})
-		listLayout(hudList, 5); padding(4, 8, 7, 7, hudList)
+			header.InputBegan:Connect(function(i)
+				if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+					local lastPos = i.Position
+					startActiveDrag(function(inp)
+						local d = inp.Position - lastPos
+						lastPos = inp.Position
+						local vp = getViewport(screen)
+						local absPx = hudPanel.AbsolutePosition
+						local sz = hudPanel.AbsoluteSize
+						hudPanel.Position = UDim2.fromOffset(
+							math.floor(math.clamp(absPx.X + d.X, 4, math.max(4, vp.X - sz.X - 4))),
+							math.floor(math.clamp(absPx.Y + d.Y, 4, math.max(4, vp.Y - sz.Y - 4)))
+						)
+					end, nil)
+				end
+			end)
 
-		header.InputBegan:Connect(function(i)
-			if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-				local lastPos = i.Position
-				startActiveDrag(function(inp)
-					local d = inp.Position - lastPos
-					lastPos = inp.Position
-					local vp = getViewport(screen)
-					local absPx = hudPanel.AbsolutePosition
-					local sz = hudPanel.AbsoluteSize
-					hudPanel.Position = UDim2.fromOffset(
-						math.floor(math.clamp(absPx.X + d.X, 4, math.max(4, vp.X - sz.X - 4))),
-						math.floor(math.clamp(absPx.Y + d.Y, 4, math.max(4, vp.Y - sz.Y - 4)))
-					)
-				end, nil)
+			hudPanel.Visible = showHUD and (hcfg.StartHidden ~= true)
+			local ctrl = {}
+			function ctrl:Add(key, name, get, set, value) hudItems[tostring(key)] = { name = name, get = get, set = set, value = value }; refreshHUDInner() end
+			function ctrl:Remove(key)
+				hudItems[tostring(key)] = nil
+				local p = hudPills[tostring(key)]
+				if p then p:Destroy(); hudPills[tostring(key)] = nil end
+				refreshHUDInner()
 			end
-		end)
-
-		hudPanel.Visible = showHUD and (hcfg.StartHidden ~= true)
-		local ctrl = {}
-		function ctrl:Add(key, name, get, set, value) hudItems[tostring(key)] = { name = name, get = get, set = set, value = value }; refreshHUD() end
-		function ctrl:Remove(key)
-			hudItems[tostring(key)] = nil
-			local p = hudPills[tostring(key)]
-			if p then p:Destroy(); hudPills[tostring(key)] = nil end
-			refreshHUD()
-		end
-		function ctrl:Refresh() refreshHUD() end
-		function ctrl:SetVisible(v)
-			showHUD = (v == true)
-			if hudPanel then hudPanel.Visible = showHUD end
-			if setHudToggleUI then setHudToggleUI(showHUD) end
-			if showHUD then refreshHUD() end
-			if saveSession then saveSession() end
-		end
-		function ctrl:IsVisible() return hudPanel and hudPanel.Visible or false end
-		function ctrl:GetPanel() return hudPanel end
-		function ctrl:Destroy() if hudPanel then hudPanel:Destroy() end; hudPanel = nil; hudList = nil; hudPills = {} end
-		refreshHUD()
-		return ctrl
-	end
-
-	local function hudRegister(key, item)
-		if key == nil then return end
-		hudItems[tostring(key)] = item
-		if showHUD then
-			if not hudPanel then
-				local ok, ctrl = pcall(buildHUD)
-				if ok then hudCtrl = ctrl end
+			function ctrl:Refresh() refreshHUDInner() end
+			function ctrl:SetVisible(v)
+				showHUD = (v == true)
+				if hudPanel then hudPanel.Visible = showHUD end
+				if setHudToggleUI then setHudToggleUI(showHUD) end
+				if showHUD then refreshHUDInner() end
+				if saveSession then saveSession() end
 			end
-			refreshHUD()
+			function ctrl:IsVisible() return hudPanel and hudPanel.Visible or false end
+			function ctrl:GetPanel() return hudPanel end
+			function ctrl:Destroy() if hudPanel then hudPanel:Destroy() end; hudPanel = nil; hudList = nil; hudPills = {}; hudCtrl = nil end
+			hudCtrl = ctrl
+			refreshHUDInner()
+			return ctrl
 		end
-	end
 
-	syncHUDVisibility = function()
-		if showHUD and not hudPanel then
-			local ok, ctrl = pcall(buildHUD)
-			if ok then hudCtrl = ctrl end
+		local function hudRegisterInner(key, item)
+			if key == nil then return end
+			hudItems[tostring(key)] = item
+			if showHUD then
+				if not hudPanel then pcall(buildHUDInner) end
+				refreshHUDInner()
+			end
 		end
-		if hudPanel then
-			hudPanel.Visible = showHUD
-			if showHUD then refreshHUD() end
+
+		syncHUDVisibility = function()
+			if showHUD and not hudPanel then pcall(buildHUDInner) end
+			if hudPanel then
+				hudPanel.Visible = showHUD
+				if showHUD then refreshHUDInner() end
+			end
 		end
-	end
+
+		return hudRegisterInner, buildHUDInner, refreshHUDInner, function() return hudCtrl end
+	end)()
 
 	-- ==== WINDOW OBJECT ====
 	local winObj = {}
@@ -4708,6 +5434,7 @@ function AurixUI:CreateWindow(cfg)
 			local prev = activeTab
 			local wasSettings = settingsOpen
 			if settingsOpen then closeSettings(true) end
+			if profileOpen and closeProfile then closeProfile() end
 			if prev and prev ~= entry then
 				paintTab(prev, false)
 			end
@@ -6246,36 +6973,57 @@ function AurixUI:CreateWindow(cfg)
 
 	function winObj:SaveConfiguration()
 		if not configEnabled then notify("Config", "Configuration saving not enabled.", C.red); return false end
-		local ok = saveConfig(CONFIG_FILE)
-		notify("Config", ok and "Saved!" or "Save failed!", ok and C.green or C.red)
+		local slot = (ACTIVE_CONFIG_SLOT and ACTIVE_CONFIG_SLOT ~= "") and ACTIVE_CONFIG_SLOT or configFileName
+		local ok = saveConfig(configPath(slot, CONFIG_FOLDER), CONFIG_FOLDER, slot)
+		notify("Config", ok and ("Saved " .. slot) or "Save failed!", ok and C.green or C.red)
 		return ok
 	end
 
 	function winObj:LoadConfiguration()
 		configLoadedOnce = true
 		if not configEnabled then notify("Config", "Configuration saving not enabled.", C.red); return false end
-		local data = nil
-		if autoLoad and autoLoadSlot ~= "" and autoLoadSlot ~= configFileName then
-			data = readConfig(configPath(autoLoadSlot))
-		end
-		if not data then data = readConfig(CONFIG_FILE) end
+		local data, foundSlot = resolveBestConfigData(gameInfo, gameRecord, autoLoadSlot, configFileName)
 		if not data then notify("Config", "No save file found", C.red); return false end
+		if foundSlot and foundSlot ~= "" then ACTIVE_CONFIG_SLOT = foundSlot end
 		applyConfig(data)
 		showConfigBanner(win)
 		return true
 	end
 
 	function winObj:SaveConfigurationTo(name)
-		local ok = saveConfig(configPath(name))
-		notify("Config", ok and ("Saved " .. tostring(name)) or "Save failed", ok and C.green or C.red)
+		local slot = sanitizeSlotName(name, configFileName)
+		local ok = saveConfig(configPath(slot, CONFIG_FOLDER), CONFIG_FOLDER, slot)
+		notify("Config", ok and ("Saved " .. slot) or "Save failed", ok and C.green or C.red)
 		return ok
 	end
 
 	function winObj:LoadConfigurationFrom(name)
 		configLoadedOnce = true
-		local ok = applyConfig(readConfig(configPath(name)))
-		if ok then showConfigBanner(win) else notify("Config", "Could not read " .. tostring(name), C.red) end
+		local slot = sanitizeSlotName(name, configFileName)
+		local ok = applyConfig(readConfig(configPath(slot, CONFIG_FOLDER), true))
+		if ok then
+			ACTIVE_CONFIG_SLOT = slot
+			showConfigBanner(win)
+		else
+			notify("Config", "Could not read " .. slot, C.red)
+		end
 		return ok
+	end
+
+	function winObj:GetGameConfigInfo()
+		return {
+			gameName = gameInfo.gameName,
+			gameSlug = gameInfo.gameSlug,
+			gameNorm = gameInfo.gameNorm,
+			gameId = gameInfo.gameId,
+			placeId = gameInfo.placeId,
+			folder = CONFIG_FOLDER,
+			linkedPlaces = gameInfo.linkedPlaces,
+			activeSlot = ACTIVE_CONFIG_SLOT or configFileName,
+			autoSave = autoSave,
+			autoLoad = autoLoad,
+			autoLoadSlot = autoLoadSlot,
+		}
 	end
 
 	function winObj:IsConfigurationDirty() return isDirty() end
@@ -6303,11 +7051,9 @@ function AurixUI:CreateWindow(cfg)
 	end
 
 	function winObj:CreateHUD(hcfg)
-		if hudCtrl then return hudCtrl end
-		hudCtrl = buildHUD(hcfg)
-		return hudCtrl
+		return buildHUD(hcfg)
 	end
-	function winObj:GetHUD() return hudCtrl end
+	function winObj:GetHUD() return getHUDCtrl() end
 	function winObj:SetHUDVisible(on) setHUDVisible(on == true) end
 	function winObj:IsHUDVisible() return showHUD end
 	function winObj:SetCompact(on) setCompact(on == true) end
@@ -6329,6 +7075,9 @@ function AurixUI:CreateWindow(cfg)
 	function winObj:OpenSettings() openSettings() end
 	function winObj:CloseSettings() closeSettings(false) end
 	function winObj:IsSettingsOpen() return settingsOpen end
+	function winObj:OpenProfile() if openProfile then openProfile() end end
+	function winObj:CloseProfile() if closeProfile then closeProfile() end end
+	function winObj:IsProfileOpen() return profileOpen end
 	function winObj:OnDestroy(fn)
 		if type(fn) == "function" then table.insert(onDestroyCallbacks, fn) end
 	end
@@ -6385,6 +7134,16 @@ function AurixUI:OpenSettings()
 end
 function AurixUI:CloseSettings()
 	if activeWindow then activeWindow:CloseSettings() end
+end
+function AurixUI:OpenProfile()
+	if activeWindow then activeWindow:OpenProfile() end
+end
+function AurixUI:CloseProfile()
+	if activeWindow then activeWindow:CloseProfile() end
+end
+function AurixUI:GetGameConfigInfo()
+	if activeWindow then return activeWindow:GetGameConfigInfo() end
+	return nil
 end
 
 return AurixUI
