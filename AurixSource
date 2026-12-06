@@ -321,7 +321,7 @@ local function twForce(obj, props, dur, style, dir)
 	if not obj or not obj.Parent then return nil end
 	local t = TweenService:Create(
 		obj,
-		TweenInfo.new(dur or 0.24, style or Enum.EasingStyle.Exponential, dir or Enum.EasingDirection.Out),
+		TweenInfo.new(dur or 0.28, style or Enum.EasingStyle.Exponential, dir or Enum.EasingDirection.Out),
 		props
 	)
 	t:Play()
@@ -345,7 +345,7 @@ local function spring(obj, props, dur)
 	end
 	local t = TweenService:Create(
 		obj,
-		TweenInfo.new(dur or 0.3, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
+		TweenInfo.new(dur or 0.36, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
 		props
 	)
 	t:Play()
@@ -1589,18 +1589,18 @@ local function notify(title, content, col, dur)
 	while #notifHistory > 20 do table.remove(notifHistory) end
 
 	if not reduceMotion then
-		tw(card, { Position = UDim2.new(0, 0, 0, 0), BackgroundTransparency = C.isLight and 0.03 or 0.05 }, 0.32)
-		if cardScale then spring(cardScale, { Scale = 1 }, 0.34) end
-		tw(cardStroke, { Transparency = C.isLight and 0.38 or 0.84 }, 0.28)
-		tw(logoBox, { BackgroundTransparency = 0 }, 0.28)
-		tw(logoRec.rim, { Transparency = 0.22 }, 0.28)
-		tw(logoRec.sheen, { BackgroundTransparency = 0.72 }, 0.28)
-		tw(logoRec.fallbackTxt, { TextTransparency = 0 }, 0.28)
-		tw(logoRec.img, { ImageTransparency = 0 }, 0.28)
-		tw(titleLbl, { TextTransparency = 0 }, 0.24)
-		if bodyLbl then tw(bodyLbl, { TextTransparency = 0.18 }, 0.28) end
-		tw(timerTrack, { BackgroundTransparency = 0.35 }, 0.26)
-		tw(timerFill, { BackgroundTransparency = 0 }, 0.26)
+		tw(card, { Position = UDim2.new(0, 0, 0, 0), BackgroundTransparency = C.isLight and 0.03 or 0.05 }, 0.38)
+		if cardScale then spring(cardScale, { Scale = 1 }, 0.4) end
+		tw(cardStroke, { Transparency = C.isLight and 0.38 or 0.84 }, 0.34)
+		tw(logoBox, { BackgroundTransparency = 0 }, 0.32)
+		tw(logoRec.rim, { Transparency = 0.22 }, 0.32)
+		tw(logoRec.sheen, { BackgroundTransparency = 0.72 }, 0.32)
+		tw(logoRec.fallbackTxt, { TextTransparency = 0 }, 0.32)
+		tw(logoRec.img, { ImageTransparency = 0 }, 0.32)
+		tw(titleLbl, { TextTransparency = 0 }, 0.28)
+		if bodyLbl then tw(bodyLbl, { TextTransparency = 0.18 }, 0.32) end
+		tw(timerTrack, { BackgroundTransparency = 0.35 }, 0.3)
+		tw(timerFill, { BackgroundTransparency = 0 }, 0.3)
 	end
 	startTimer()
 end
@@ -1632,14 +1632,14 @@ local function showConfigBanner(win)
 		Parent = pill,
 	})
 	if not reduceMotion then
-		spring(pill, { Size = UDim2.new(0, 126, 0, 28) }, 0.32)
+		spring(pill, { Size = UDim2.new(0, 126, 0, 28) }, 0.38)
 	end
-	task.delay(2.0, function()
+	task.delay(2.1, function()
 		if reduceMotion then
 			if pill.Parent then pill:Destroy() end
 		else
-			tw(pill, { Size = UDim2.new(0, 0, 0, 28), BackgroundTransparency = 1 }, 0.22)
-			task.delay(0.25, function() if pill.Parent then pill:Destroy() end end)
+			tw(pill, { Size = UDim2.new(0, 0, 0, 28), BackgroundTransparency = 1 }, 0.26)
+			task.delay(0.28, function() if pill.Parent then pill:Destroy() end end)
 		end
 	end)
 end
@@ -1729,9 +1729,9 @@ local function buildConfirmDialog(screen, onYes)
 	stroke(C.rowStroke, 1, noBtn, 0.35)
 
 	if not reduceMotion then
-		tw(overlay, { BackgroundTransparency = 0.45 }, 0.22)
-		tw(box, { BackgroundTransparency = 0, Position = UDim2.new(0.5, 0, 0.5, 0) }, 0.28)
-		tw(bs, { Transparency = C.strokeTrans }, 0.26)
+		tw(overlay, { BackgroundTransparency = 0.45 }, 0.25)
+		tw(box, { BackgroundTransparency = 0, Position = UDim2.new(0.5, 0, 0.5, 0) }, 0.32)
+		tw(bs, { Transparency = C.strokeTrans }, 0.3)
 	end
 
 	local function dismiss(cb)
@@ -1740,9 +1740,9 @@ local function buildConfirmDialog(screen, onYes)
 			if cb then cb() end
 			return
 		end
-		tw(box, { BackgroundTransparency = 1, Position = UDim2.new(0.5, 0, 0.5, 14) }, 0.18)
-		tw(overlay, { BackgroundTransparency = 1 }, 0.18)
-		task.delay(0.2, function()
+		tw(box, { BackgroundTransparency = 1, Position = UDim2.new(0.5, 0, 0.5, 14) }, 0.2)
+		tw(overlay, { BackgroundTransparency = 1 }, 0.2)
+		task.delay(0.22, function()
 			if overlay.Parent then overlay:Destroy() end
 			if cb then cb() end
 		end)
@@ -2096,7 +2096,7 @@ local function showLoadingBanner(screen, cfg, onDone)
 		Parent = scrim,
 	})
 	corner(22, card)
-	vGrad(card, C.bgTop, C.bgBot:Lerp(C.accentFade, 0.3), 120)
+	local cardGrad = vGrad(card, C.bgTop, C.bgBot:Lerp(C.accentFade, 0.3), 120)
 	local cardStroke = stroke(C.surfaceStroke, 1, card, lite and C.strokeTrans or 1)
 	local cardScale = not lite and newInst("UIScale", { Scale = 0.88, Parent = card }) or nil
 
@@ -2188,8 +2188,27 @@ local function showLoadingBanner(screen, cfg, onDone)
 		Parent = barTrack,
 	})
 	corner(99, barFill)
+	local shineGrad = nil
 	if not lite then
 		vGrad(barFill, C.accent2, C.accent, 0)
+		local shine = newInst("Frame", {
+			Size = UDim2.fromScale(1, 1),
+			BackgroundColor3 = Color3.new(1, 1, 1),
+			BackgroundTransparency = 0.55,
+			BorderSizePixel = 0,
+			ZIndex = 205,
+			Parent = barFill,
+		})
+		shineGrad = newInst("UIGradient", {
+			Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 1),
+				NumberSequenceKeypoint.new(0.45, 0.2),
+				NumberSequenceKeypoint.new(0.55, 0.2),
+				NumberSequenceKeypoint.new(1, 1),
+			}),
+			Offset = Vector2.new(-1, 0),
+			Parent = shine,
+		})
 	end
 
 	local stageLbl = newInst("TextLabel", {
@@ -2220,38 +2239,39 @@ local function showLoadingBanner(screen, cfg, onDone)
 	})
 
 	if not lite then
-		tw(scrim, { BackgroundTransparency = 0.42 }, 0.32)
-		if cardScale then spring(cardScale, { Scale = 1 }, 0.4) end
-		if haloScale then spring(haloScale, { Scale = 1 }, 0.4) end
-		tw(card, { Position = UDim2.fromScale(0.5, 0.5), BackgroundTransparency = 0.02 }, 0.38)
-		if halo then tw(halo, { Position = UDim2.fromScale(0.5, 0.5), BackgroundTransparency = C.isLight and 0.90 or 0.86 }, 0.4) end
-		tw(cardStroke, { Transparency = C.strokeTrans }, 0.34)
-		task.delay(0.05, function()
+		tw(scrim, { BackgroundTransparency = 0.42 }, 0.36)
+		if cardScale then spring(cardScale, { Scale = 1 }, 0.46) end
+		if haloScale then spring(haloScale, { Scale = 1 }, 0.46) end
+		tw(card, { Position = UDim2.fromScale(0.5, 0.5), BackgroundTransparency = 0.02 }, 0.44)
+		if halo then tw(halo, { Position = UDim2.fromScale(0.5, 0.5), BackgroundTransparency = C.isLight and 0.90 or 0.86 }, 0.46) end
+		tw(cardStroke, { Transparency = C.strokeTrans }, 0.4)
+		task.delay(0.06, function()
 			if not card.Parent then return end
-			if badgeScale then spring(badgeScale, { Scale = 1 }, 0.36) end
-			tw(badge, { BackgroundTransparency = 0 }, 0.28)
-			tw(badgeLbl, { TextTransparency = 0 }, 0.28)
-			tw(badgeRec.img, { ImageTransparency = 0 }, 0.28)
-			tw(badgeRec.rim, { Transparency = 0.22 }, 0.28)
-			if ringStroke then tw(ringStroke, { Transparency = 0.25 }, 0.3) end
-			tw(titleLbl, { Position = UDim2.new(0, 82, 0, 30), TextTransparency = 0 }, 0.3)
+			if badgeScale then spring(badgeScale, { Scale = 1 }, 0.42) end
+			tw(badge, { BackgroundTransparency = 0 }, 0.32)
+			tw(badgeLbl, { TextTransparency = 0 }, 0.32)
+			tw(badgeRec.img, { ImageTransparency = 0 }, 0.32)
+			tw(badgeRec.rim, { Transparency = 0.22 }, 0.32)
+			if ringStroke then tw(ringStroke, { Transparency = 0.25 }, 0.36) end
+			tw(titleLbl, { Position = UDim2.new(0, 82, 0, 30), TextTransparency = 0 }, 0.36)
 		end)
-		task.delay(0.1, function()
+		task.delay(0.12, function()
 			if not card.Parent then return end
 			local subY = math.max(56, 30 + math.max(20, titleLbl.AbsoluteSize.Y) + 4)
-			tw(subLbl, { Position = UDim2.new(0, 82, 0, subY), TextTransparency = 0 }, 0.3)
-			tw(barTrack, { BackgroundTransparency = 0 }, 0.28)
-			tw(barFill, { BackgroundTransparency = 0 }, 0.28)
-			tw(stageLbl, { TextTransparency = 0 }, 0.28)
-			tw(pctLbl, { TextTransparency = 0 }, 0.28)
+			tw(subLbl, { Position = UDim2.new(0, 82, 0, subY), TextTransparency = 0 }, 0.36)
+			tw(barTrack, { BackgroundTransparency = 0 }, 0.32)
+			tw(barFill, { BackgroundTransparency = 0 }, 0.32)
+			tw(stageLbl, { TextTransparency = 0 }, 0.32)
+			tw(pctLbl, { TextTransparency = 0 }, 0.32)
 		end)
 	end
 
-	local DUR = lite and 0.45 or 1.35
+	local DUR = lite and 0.45 or 1.65
 	local elapsed = 0
 	local fast = false
 	local done = false
 	local curStage = ""
+	local shinePhase = -1
 	local stepConn = nil
 
 	local function finish()
@@ -2269,26 +2289,26 @@ local function showLoadingBanner(screen, cfg, onDone)
 			end)
 			return
 		end
-		task.delay(0.12, function()
-			tw(scrim, { BackgroundTransparency = 1 }, 0.3)
-			tw(card, { Position = UDim2.new(0.5, 0, 0.5, -14), BackgroundTransparency = 1 }, 0.28)
-			if halo then tw(halo, { Position = UDim2.new(0.5, 0, 0.5, -14), BackgroundTransparency = 1 }, 0.28) end
-			if cardScale then tw(cardScale, { Scale = 0.92 }, 0.28) end
-			if haloScale then tw(haloScale, { Scale = 0.92 }, 0.28) end
-			tw(cardStroke, { Transparency = 1 }, 0.24)
-			if ringStroke then tw(ringStroke, { Transparency = 1 }, 0.2) end
-			tw(badge, { BackgroundTransparency = 1 }, 0.2)
-			tw(badgeLbl, { TextTransparency = 1 }, 0.2)
-			tw(badgeRec.img, { ImageTransparency = 1 }, 0.2)
-			tw(badgeRec.rim, { Transparency = 1 }, 0.2)
-			tw(titleLbl, { TextTransparency = 1 }, 0.2)
-			tw(subLbl, { TextTransparency = 1 }, 0.2)
-			tw(barTrack, { BackgroundTransparency = 1 }, 0.2)
-			tw(barFill, { BackgroundTransparency = 1 }, 0.2)
-			tw(stageLbl, { TextTransparency = 1 }, 0.2)
-			tw(pctLbl, { TextTransparency = 1 }, 0.2)
-			if onDone then task.delay(0.12, onDone) end
-			task.delay(0.34, function()
+		task.delay(0.16, function()
+			tw(scrim, { BackgroundTransparency = 1 }, 0.38)
+			tw(card, { Position = UDim2.new(0.5, 0, 0.5, -14), BackgroundTransparency = 1 }, 0.34)
+			if halo then tw(halo, { Position = UDim2.new(0.5, 0, 0.5, -14), BackgroundTransparency = 1 }, 0.34) end
+			if cardScale then tw(cardScale, { Scale = 0.92 }, 0.34) end
+			if haloScale then tw(haloScale, { Scale = 0.92 }, 0.34) end
+			tw(cardStroke, { Transparency = 1 }, 0.28)
+			if ringStroke then tw(ringStroke, { Transparency = 1 }, 0.24) end
+			tw(badge, { BackgroundTransparency = 1 }, 0.24)
+			tw(badgeLbl, { TextTransparency = 1 }, 0.24)
+			tw(badgeRec.img, { ImageTransparency = 1 }, 0.24)
+			tw(badgeRec.rim, { Transparency = 1 }, 0.24)
+			tw(titleLbl, { TextTransparency = 1 }, 0.22)
+			tw(subLbl, { TextTransparency = 1 }, 0.22)
+			tw(barTrack, { BackgroundTransparency = 1 }, 0.22)
+			tw(barFill, { BackgroundTransparency = 1 }, 0.22)
+			tw(stageLbl, { TextTransparency = 1 }, 0.22)
+			tw(pctLbl, { TextTransparency = 1 }, 0.22)
+			if onDone then task.delay(0.14, onDone) end
+			task.delay(0.42, function()
 				if scrim.Parent then scrim:Destroy() end
 				syncLogoDriver()
 			end)
@@ -2307,6 +2327,12 @@ local function showLoadingBanner(screen, cfg, onDone)
 			return
 		end
 		if ring then ring.Rotation = (ring.Rotation + dt * 210) % 360 end
+		if shineGrad then
+			shinePhase = shinePhase + dt * 1.6
+			if shinePhase > 1.2 then shinePhase = -1.2 end
+			shineGrad.Offset = Vector2.new(shinePhase, 0)
+			cardGrad.Rotation = 115 + math.sin(os.clock() * 1.4) * 18
+		end
 		elapsed = math.min(1, elapsed + (dt / DUR) * (fast and 4.2 or 1))
 		local p = loadProgress(elapsed)
 		barFill.Size = UDim2.new(p / 100, 0, 1, 0)
@@ -3148,9 +3174,9 @@ function AurixUI:CreateWindow(cfg)
 		local compPos = UDim2.new(0, leftX, 0.5, -16)
 		local compSize = UDim2.new(1, -(leftX + compRight), 0, 32)
 		if animate and not reduceAnims then
-			tw(logoMark, { Position = logoPos }, 0.28)
-			tw(titleWrap, { Position = titlePos, Size = titleSize }, 0.28)
-			tw(compactBar, { Position = compPos, Size = compSize }, 0.28)
+			tw(logoMark, { Position = logoPos }, 0.32)
+			tw(titleWrap, { Position = titlePos, Size = titleSize }, 0.32)
+			tw(compactBar, { Position = compPos, Size = compSize }, 0.32)
 		else
 			logoMark.Position = logoPos
 			titleWrap.Position = titlePos
@@ -3261,19 +3287,49 @@ function AurixUI:CreateWindow(cfg)
 
 	local allPages = {}
 	local currentVisiblePage = nil
+	local pageAnimGen = 0
 	local function showPage(targetPage, instant, slideDir)
 		if not targetPage then return end
-		for _, p in ipairs(allPages) do
-			if p ~= targetPage and p.Visible then p.Visible = false end
+		pageAnimGen = pageAnimGen + 1
+		local myGen = pageAnimGen
+		local prevPage = currentVisiblePage
+		if prevPage == targetPage and targetPage.Visible then
+			targetPage.Position = UDim2.fromOffset(0, 0)
+			return
 		end
 		currentVisiblePage = targetPage
-		targetPage.Visible = true
-		if not instant and not reduceAnims and slideDir and slideDir ~= 0 then
-			targetPage.Position = UDim2.fromOffset(slideDir * 14, 0)
-			tw(targetPage, { Position = UDim2.fromOffset(0, 0) }, 0.18)
-		else
+		if instant or reduceAnims or not prevPage or not slideDir or slideDir == 0 then
+			for _, p in ipairs(allPages) do
+				if p ~= targetPage and p.Visible then p.Visible = false end
+			end
 			targetPage.Position = UDim2.fromOffset(0, 0)
+			targetPage.Visible = true
+			return
 		end
+		for _, p in ipairs(allPages) do
+			if p ~= targetPage and p ~= prevPage and p.Visible then p.Visible = false end
+		end
+		local dist = math.max(120, math.floor(winW * 0.45))
+		prevPage.Visible = true
+		targetPage.Visible = true
+		targetPage.Position = UDim2.fromOffset(slideDir * dist, 0)
+		tw(prevPage, { Position = UDim2.fromOffset(-slideDir * dist, 0) }, 0.42)
+		tw(targetPage, { Position = UDim2.fromOffset(0, 0) }, 0.42)
+		task.delay(0.43, function()
+			if myGen == pageAnimGen then
+				if prevPage and prevPage ~= currentVisiblePage then
+					prevPage.Visible = false
+					prevPage.Position = UDim2.fromOffset(0, 0)
+				end
+			else
+				for _, p in ipairs(allPages) do
+					if p ~= currentVisiblePage and p.Visible then
+						p.Visible = false
+						p.Position = UDim2.fromOffset(0, 0)
+					end
+				end
+			end
+		end)
 	end
 
 	-- bottom dissolve fade (hidden when reduceAnims is ON to save overdraw)
@@ -3394,20 +3450,20 @@ function AurixUI:CreateWindow(cfg)
 			sbIcon.ImageTransparency = 0
 			searchBox.TextTransparency = 0
 		else
-			tw(tabBar, { Position = UDim2.new(0, 0, 0, TOPBAR_H - 8) }, 0.18)
-			task.delay(0.06, function() if searchOpen then tabBar.Visible = false end end)
+			tw(tabBar, { Position = UDim2.new(0, 0, 0, TOPBAR_H - 8) }, 0.22)
+			task.delay(0.08, function() if searchOpen then tabBar.Visible = false end end)
 			searchBar.Visible = true
 			searchBar.Position = UDim2.new(0.5, 0, 0, TOPBAR_H + 12)
 			searchBar.BackgroundTransparency = 1
 			searchStroke.Transparency = 1
 			sbIcon.ImageTransparency = 1
 			searchBox.TextTransparency = 1
-			tw(searchBar, { Position = UDim2.new(0.5, 0, 0, TOPBAR_H + 5), BackgroundTransparency = 0 }, 0.24)
-			tw(searchStroke, { Transparency = 0.2, Color = C.accent }, 0.22)
-			tw(sbIcon, { ImageTransparency = 0 }, 0.2)
-			tw(searchBox, { TextTransparency = 0 }, 0.2)
+			tw(searchBar, { Position = UDim2.new(0.5, 0, 0, TOPBAR_H + 5), BackgroundTransparency = 0 }, 0.28)
+			tw(searchStroke, { Transparency = 0.2, Color = C.accent }, 0.25)
+			tw(sbIcon, { ImageTransparency = 0 }, 0.24)
+			tw(searchBox, { TextTransparency = 0 }, 0.24)
 		end
-		task.delay(0.04, function() if searchOpen then searchBox:CaptureFocus() end end)
+		task.delay(0.06, function() if searchOpen then searchBox:CaptureFocus() end end)
 	end
 
 	local function closeSearch()
@@ -3424,17 +3480,17 @@ function AurixUI:CreateWindow(cfg)
 			end
 			return
 		end
-		tw(searchBar, { Position = UDim2.new(0.5, 0, 0, TOPBAR_H + 12), BackgroundTransparency = 1 }, 0.18)
-		tw(searchStroke, { Transparency = 1 }, 0.16)
-		tw(sbIcon, { ImageTransparency = 1 }, 0.14)
-		tw(searchBox, { TextTransparency = 1 }, 0.14)
-		task.delay(0.16, function()
+		tw(searchBar, { Position = UDim2.new(0.5, 0, 0, TOPBAR_H + 12), BackgroundTransparency = 1 }, 0.2)
+		tw(searchStroke, { Transparency = 1 }, 0.18)
+		tw(sbIcon, { ImageTransparency = 1 }, 0.16)
+		tw(searchBox, { TextTransparency = 1 }, 0.16)
+		task.delay(0.18, function()
 			if not searchOpen then
 				searchBar.Visible = false
 				if not minimized then
 					tabBar.Visible = true
 					tabBar.Position = UDim2.new(0, 0, 0, TOPBAR_H - 6)
-					tw(tabBar, { Position = UDim2.new(0, 0, 0, TOPBAR_H + 2) }, 0.22)
+					tw(tabBar, { Position = UDim2.new(0, 0, 0, TOPBAR_H + 2) }, 0.26)
 				end
 			end
 		end)
@@ -3480,8 +3536,8 @@ function AurixUI:CreateWindow(cfg)
 			shadowScale.Scale = uiScale
 			dragBar.Position = UDim2.new(pos.X.Scale, pos.X.Offset, pos.Y.Scale, pos.Y.Offset + dragYOff)
 		else
-			tw(shadowFrame, { Size = UDim2.fromOffset(winW + 26, curH + 26), Position = pos }, 0.26)
-			tw(dragBar, { Position = UDim2.new(pos.X.Scale, pos.X.Offset, pos.Y.Scale, pos.Y.Offset + dragYOff) }, 0.26)
+			tw(shadowFrame, { Size = UDim2.fromOffset(winW + 26, curH + 26), Position = pos }, 0.32)
+			tw(dragBar, { Position = UDim2.new(pos.X.Scale, pos.X.Offset, pos.Y.Scale, pos.Y.Offset + dragYOff) }, 0.32)
 		end
 	end
 
@@ -3508,7 +3564,7 @@ function AurixUI:CreateWindow(cfg)
 		if instant or reduceAnims then
 			win.Size = UDim2.fromOffset(winW, curH)
 		else
-			tw(win, { Size = UDim2.fromOffset(winW, curH) }, 0.26)
+			tw(win, { Size = UDim2.fromOffset(winW, curH) }, 0.32)
 		end
 		syncDecor(instant)
 		updateNotifStackWidth()
@@ -3922,11 +3978,15 @@ function AurixUI:CreateWindow(cfg)
 				local kbg = v and C.accent or C.toggleKnobOff
 				local sc = v and C.accent or C.rowStroke
 				if instant or reduceAnims then
-					kn.Position = pos; kn.BackgroundColor3 = kbg; tr.BackgroundColor3 = tbg; ts.Color = sc
+					kn.Position = pos; kn.Size = UDim2.fromOffset(22, 16); kn.BackgroundColor3 = kbg; tr.BackgroundColor3 = tbg; ts.Color = sc
 				else
-					tw(kn, { Position = pos, BackgroundColor3 = kbg }, 0.22)
-					tw(tr, { BackgroundColor3 = tbg }, 0.22)
-					tw(ts, { Color = sc }, 0.22)
+					tw(kn, { Size = UDim2.fromOffset(28, 15) }, 0.09, Enum.EasingStyle.Quad)
+					tw(kn, { Position = pos, BackgroundColor3 = kbg }, 0.28)
+					task.delay(0.09, function()
+						if kn.Parent then spring(kn, { Size = UDim2.fromOffset(22, 16) }, 0.26) end
+					end)
+					tw(tr, { BackgroundColor3 = tbg }, 0.26)
+					tw(ts, { Color = sc }, 0.26)
 				end
 			end
 			paint(state, true)
@@ -4027,6 +4087,7 @@ function AurixUI:CreateWindow(cfg)
 		corner(14, profilePanel)
 		local ppGrad = vGrad(profilePanel, C.bgTop, C.bgBot, 120)
 		local ppStroke = stroke(C.surfaceStroke, 1, profilePanel, C.strokeTrans)
+		local ppScale = newInst("UIScale", { Scale = 1, Parent = profilePanel })
 		padding(12, 12, 12, 12, profilePanel)
 		listLayout(profilePanel, 8)
 
@@ -4178,21 +4239,26 @@ function AurixUI:CreateWindow(cfg)
 		end
 
 		local profileClockGen = 0
+		local profAnimGen = 0
 		openProfile = function()
 			if profileOpen or minimized or hidden then return end
 			if searchOpen then closeSearch() end
 			profileOpen = true
+			profAnimGen = profAnimGen + 1
 			paintProfBtn()
 			updateClockText()
 			ppGameLbl.Text = gameInfo.gameName .. " | Place " .. tostring(gameInfo.placeId)
 			profilePanel.Visible = true
 			if not reduceAnims then
-				profilePanel.Position = UDim2.new(1, -14, 0, TOPBAR_H - 2)
-				profilePanel.BackgroundTransparency = 0.45
-				tw(profilePanel, { Position = UDim2.new(1, -14, 0, TOPBAR_H + 6), BackgroundTransparency = 0.04 }, 0.18)
+				profilePanel.Position = UDim2.new(1, -14, 0, TOPBAR_H - 6)
+				profilePanel.BackgroundTransparency = 0.65
+				ppScale.Scale = 0.94
+				tw(profilePanel, { Position = UDim2.new(1, -14, 0, TOPBAR_H + 6), BackgroundTransparency = 0.04 }, 0.32)
+				spring(ppScale, { Scale = 1 }, 0.34)
 			else
 				profilePanel.Position = UDim2.new(1, -14, 0, TOPBAR_H + 6)
 				profilePanel.BackgroundTransparency = 0.04
+				ppScale.Scale = 1
 			end
 			profileClockGen = profileClockGen + 1
 			local myGen = profileClockGen
@@ -4203,17 +4269,31 @@ function AurixUI:CreateWindow(cfg)
 				end
 			end)
 		end
-		closeProfile = function()
+		closeProfile = function(instant)
 			if not profileOpen then return end
 			profileOpen = false
 			profileClockGen = profileClockGen + 1
+			profAnimGen = profAnimGen + 1
+			local myAnim = profAnimGen
 			paintProfBtn()
-			profilePanel.Visible = false
+			if instant or reduceAnims then
+				profilePanel.Visible = false
+				ppScale.Scale = 1
+				return
+			end
+			tw(profilePanel, { Position = UDim2.new(1, -14, 0, TOPBAR_H - 4), BackgroundTransparency = 0.85 }, 0.22)
+			tw(ppScale, { Scale = 0.95 }, 0.2)
+			task.delay(0.22, function()
+				if not profileOpen and myAnim == profAnimGen and profilePanel.Parent then
+					profilePanel.Visible = false
+					ppScale.Scale = 1
+				end
+			end)
 		end
 		profBtn.MouseButton1Click:Connect(function()
-			if profileOpen then closeProfile() else openProfile() end
+			if profileOpen then closeProfile(false) else openProfile() end
 		end)
-		ppClose.MouseButton1Click:Connect(closeProfile)
+		ppClose.MouseButton1Click:Connect(function() closeProfile(false) end)
 		ppStreamBtn.MouseButton1Click:Connect(function()
 			anonymous = not anonymous
 			applyAnonymousState(false)
@@ -4625,7 +4705,7 @@ function AurixUI:CreateWindow(cfg)
 			if settingsOpen then return end
 			if minimized and setCompact then setCompact(false) end
 			if searchOpen then closeSearch() end
-			if profileOpen and closeProfile then closeProfile() end
+			if profileOpen and closeProfile then closeProfile(true) end
 			settingsOpen = true
 			paintSettingsBtn()
 			if activeTab and activeTab.paintSelected then activeTab.paintSelected(false) end
@@ -4688,7 +4768,7 @@ function AurixUI:CreateWindow(cfg)
 			profBtn.Visible = false
 			compactBar.Visible = true
 			minBtn.Text = "+"
-			tw(win, { Size = UDim2.fromOffset(winW, TOPBAR_H) }, 0.28)
+			tw(win, { Size = UDim2.fromOffset(winW, TOPBAR_H) }, 0.34)
 			syncDecor(false)
 		else
 			compactBar.Visible = false
@@ -4700,7 +4780,7 @@ function AurixUI:CreateWindow(cfg)
 			pagesWrap.Visible = true
 			bottomFade.Visible = not reduceAnims
 			minBtn.Text = "-"
-			tw(win, { Size = UDim2.fromOffset(winW, winH) }, 0.3)
+			tw(win, { Size = UDim2.fromOffset(winW, winH) }, 0.38)
 			syncDecor(false)
 		end
 		syncFxDriver()
@@ -4788,7 +4868,7 @@ function AurixUI:CreateWindow(cfg)
 		if hidden or animating then return end
 		hidden = true
 		if searchOpen then closeSearch() end
-		if profileOpen and closeProfile then closeProfile() end
+		if profileOpen and closeProfile then closeProfile(true) end
 		if activeKeyCapture then cancelKeyCapture() end
 		hideTooltip()
 		syncFxDriver()
@@ -4807,17 +4887,17 @@ function AurixUI:CreateWindow(cfg)
 		end
 
 		animating = true
-		tw(win, { BackgroundTransparency = 1, Size = UDim2.fromOffset(math.max(240, winW - 30), 0) }, 0.24)
-		tw(shadowFrame, { BackgroundTransparency = 1 }, 0.2)
-		tw(dragCosmetic, { BackgroundTransparency = 1 }, 0.16)
-		task.delay(0.24, function()
+		tw(win, { BackgroundTransparency = 1, Size = UDim2.fromOffset(math.max(240, winW - 30), 0) }, 0.3)
+		tw(shadowFrame, { BackgroundTransparency = 1 }, 0.25)
+		tw(dragCosmetic, { BackgroundTransparency = 1 }, 0.2)
+		task.delay(0.28, function()
 			win.Visible = false
 			shadowFrame.Visible = false
 			dragBar.Visible = false
 			showPrompt.Visible = true
 			showPrompt.Size = UDim2.fromOffset(36, 36)
 			showPrompt.BackgroundTransparency = 1
-			spring(showPrompt, { Size = UDim2.fromOffset(pillW, 44), BackgroundTransparency = 0 }, 0.3)
+			spring(showPrompt, { Size = UDim2.fromOffset(pillW, 44), BackgroundTransparency = 0 }, 0.36)
 			animating = false
 			startPillFps()
 			syncLogoDriver()
@@ -4846,18 +4926,18 @@ function AurixUI:CreateWindow(cfg)
 		end
 
 		animating = true
-		tw(showPrompt, { Size = UDim2.fromOffset(36, 36), BackgroundTransparency = 1 }, 0.16)
-		task.delay(0.16, function() showPrompt.Visible = false end)
+		tw(showPrompt, { Size = UDim2.fromOffset(36, 36), BackgroundTransparency = 1 }, 0.2)
+		task.delay(0.2, function() showPrompt.Visible = false end)
 		win.Visible = true
 		shadowFrame.Visible = true
 		dragBar.Visible = true
-		win.Size = UDim2.fromOffset(math.max(240, winW - 24), math.max(40, curH - 28))
+		win.Size = UDim2.fromOffset(math.max(240, winW - 24), math.max(40, curH - 30))
 		win.BackgroundTransparency = 1
 		shadowFrame.BackgroundTransparency = 1
-		tw(win, { Size = UDim2.fromOffset(winW, curH), BackgroundTransparency = 0 }, 0.3)
-		tw(shadowFrame, { BackgroundTransparency = C.isLight and 0.78 or 0.55 }, 0.32)
-		tw(dragCosmetic, { BackgroundTransparency = 0.65 }, 0.28)
-		task.delay(0.26, function()
+		tw(win, { Size = UDim2.fromOffset(winW, curH), BackgroundTransparency = 0 }, 0.38)
+		tw(shadowFrame, { BackgroundTransparency = C.isLight and 0.78 or 0.55 }, 0.4)
+		tw(dragCosmetic, { BackgroundTransparency = 0.65 }, 0.35)
+		task.delay(0.32, function()
 			animating = false
 			syncFxDriver()
 			syncLiveGradient()
@@ -4899,10 +4979,10 @@ function AurixUI:CreateWindow(cfg)
 				if screen.Parent then screen:Destroy() end
 				return
 			end
-			tw(win, { Size = UDim2.fromOffset(260, 0), BackgroundTransparency = 1 }, 0.22)
-			tw(shadowFrame, { BackgroundTransparency = 1 }, 0.2)
-			tw(dragCosmetic, { BackgroundTransparency = 1 }, 0.18)
-			task.delay(0.23, function()
+			tw(win, { Size = UDim2.fromOffset(260, 0), BackgroundTransparency = 1 }, 0.25)
+			tw(shadowFrame, { BackgroundTransparency = 1 }, 0.22)
+			tw(dragCosmetic, { BackgroundTransparency = 1 }, 0.2)
+			task.delay(0.26, function()
 				cleanupOnDestroy()
 				if screen.Parent then screen:Destroy() end
 			end)
@@ -5003,14 +5083,18 @@ function AurixUI:CreateWindow(cfg)
 				winStroke.Transparency = C.strokeTrans
 				dragCosmetic.BackgroundTransparency = 0.65
 			else
+				uiScaleObj.Scale = uiScale * 0.90
+				shadowScale.Scale = uiScale * 0.90
 				win.BackgroundTransparency = 1
 				winStroke.Transparency = 1
 				shadowFrame.BackgroundTransparency = 1
 				dragCosmetic.BackgroundTransparency = 1
-				tw(win, { BackgroundTransparency = 0 }, 0.32)
-				tw(winStroke, { Transparency = C.strokeTrans }, 0.34)
-				tw(shadowFrame, { BackgroundTransparency = C.isLight and 0.78 or 0.55 }, 0.36)
-				tw(dragCosmetic, { BackgroundTransparency = 0.65 }, 0.34)
+				spring(uiScaleObj, { Scale = uiScale }, 0.46)
+				spring(shadowScale, { Scale = uiScale }, 0.46)
+				tw(win, { BackgroundTransparency = 0 }, 0.4)
+				tw(winStroke, { Transparency = C.strokeTrans }, 0.42)
+				tw(shadowFrame, { BackgroundTransparency = C.isLight and 0.78 or 0.55 }, 0.46)
+				tw(dragCosmetic, { BackgroundTransparency = 0.65 }, 0.44)
 			end
 			syncFxDriver()
 			syncLiveGradient()
@@ -5393,18 +5477,18 @@ function AurixUI:CreateWindow(cfg)
 		local function paintTab(e, selected)
 			if selected then
 				e.grad.Color = ColorSequence.new(C.tabSelTop, C.tabSelBot)
-				tw(e.btn, { BackgroundTransparency = 0 }, 0.22)
-				tw(e.stroke, { Color = C.accent, Transparency = 0.2 }, 0.22)
-				tw(e.label, { TextColor3 = C.tabSelText }, 0.18)
-				if e.icon then tw(e.icon, { ImageColor3 = C.tabSelText }, 0.18) end
-				tw(e.cbtn, { BackgroundColor3 = C.accent, BackgroundTransparency = 0.15, TextColor3 = C.tabSelText }, 0.18)
+				tw(e.btn, { BackgroundTransparency = 0 }, 0.28)
+				tw(e.stroke, { Color = C.accent, Transparency = 0.2 }, 0.28)
+				tw(e.label, { TextColor3 = C.tabSelText }, 0.22)
+				if e.icon then tw(e.icon, { ImageColor3 = C.tabSelText }, 0.22) end
+				tw(e.cbtn, { BackgroundColor3 = C.accent, BackgroundTransparency = 0.15, TextColor3 = C.tabSelText }, 0.22)
 			else
 				e.grad.Color = ColorSequence.new(C.tabBg, C.tabBg)
-				tw(e.btn, { BackgroundTransparency = C.isLight and 0.15 or 0.45 }, 0.22)
-				tw(e.stroke, { Color = C.rowStroke, Transparency = 0.55 }, 0.22)
-				tw(e.label, { TextColor3 = C.textLight }, 0.18)
-				if e.icon then tw(e.icon, { ImageColor3 = C.textLight }, 0.18) end
-				tw(e.cbtn, { BackgroundColor3 = C.tabBg, BackgroundTransparency = 0.55, TextColor3 = C.textDim }, 0.18)
+				tw(e.btn, { BackgroundTransparency = C.isLight and 0.15 or 0.45 }, 0.28)
+				tw(e.stroke, { Color = C.rowStroke, Transparency = 0.55 }, 0.28)
+				tw(e.label, { TextColor3 = C.textLight }, 0.22)
+				if e.icon then tw(e.icon, { ImageColor3 = C.textLight }, 0.22) end
+				tw(e.cbtn, { BackgroundColor3 = C.tabBg, BackgroundTransparency = 0.55, TextColor3 = C.textDim }, 0.22)
 			end
 		end
 		entry.paintSelected = function(sel) paintTab(entry, sel) end
@@ -5449,8 +5533,8 @@ function AurixUI:CreateWindow(cfg)
 			badge.BackgroundColor3 = C.tabSelText
 
 			if not instant and tabBtnScale and not reduceAnims then
-				tabBtnScale.Scale = 0.94
-				spring(tabBtnScale, { Scale = 1 }, 0.24)
+				tabBtnScale.Scale = 0.93
+				spring(tabBtnScale, { Scale = 1 }, 0.28)
 			end
 			showPage(tabPage, instant, slideDir)
 
@@ -5459,7 +5543,7 @@ function AurixUI:CreateWindow(cfg)
 					if tabBar.Parent and tabBtn.Parent then
 						local relX = tabBtn.AbsolutePosition.X - tabBar.AbsolutePosition.X + tabBar.CanvasPosition.X
 						local centerX = math.max(0, relX - (tabBar.AbsoluteSize.X - tabBtn.AbsoluteSize.X) * 0.5)
-						tw(tabBar, { CanvasPosition = Vector2.new(centerX, 0) }, 0.24)
+						tw(tabBar, { CanvasPosition = Vector2.new(centerX, 0) }, 0.3)
 					end
 				end)
 			end
@@ -5624,13 +5708,13 @@ function AurixUI:CreateWindow(cfg)
 					thumb.Position = tPos; thumb.Size = UDim2.fromOffset(22, 16); thumb.BackgroundColor3 = kBg
 					trackBg.BackgroundColor3 = tBg; tStroke.Color = sCol; tStroke.Transparency = v and 0.1 or 0.35
 				else
-					tw(thumb, { Size = UDim2.fromOffset(27, 15) }, 0.08, Enum.EasingStyle.Quad)
-					tw(thumb, { Position = tPos, BackgroundColor3 = kBg }, 0.24)
-					task.delay(0.08, function()
-						if thumb.Parent then spring(thumb, { Size = UDim2.fromOffset(22, 16) }, 0.22) end
+					tw(thumb, { Size = UDim2.fromOffset(28, 15) }, 0.09, Enum.EasingStyle.Quad)
+					tw(thumb, { Position = tPos, BackgroundColor3 = kBg }, 0.28)
+					task.delay(0.09, function()
+						if thumb.Parent then spring(thumb, { Size = UDim2.fromOffset(22, 16) }, 0.26) end
 					end)
-					tw(trackBg, { BackgroundColor3 = tBg }, 0.22)
-					tw(tStroke, { Color = sCol, Transparency = v and 0.1 or 0.35 }, 0.22)
+					tw(trackBg, { BackgroundColor3 = tBg }, 0.26)
+					tw(tStroke, { Color = sCol, Transparency = v and 0.1 or 0.35 }, 0.26)
 				end
 			end
 
@@ -6218,13 +6302,13 @@ function AurixUI:CreateWindow(cfg)
 								selLbl.Text = displayText()
 								refreshColors()
 								open = false
-								tw(chev, { Rotation = 0 }, 0.18)
+								tw(chev, { Rotation = 0 }, 0.24)
 								if reduceAnims then
 									menuWrap.Size = UDim2.new(1, 0, 0, 0)
 									menuWrap.Visible = false
 								else
-									tw(menuWrap, { Size = UDim2.new(1, 0, 0, 0) }, 0.18)
-									task.delay(0.2, function() if not open then menuWrap.Visible = false end end)
+									tw(menuWrap, { Size = UDim2.new(1, 0, 0, 0) }, 0.2)
+									task.delay(0.22, function() if not open then menuWrap.Visible = false end end)
 								end
 								if cfg2.Flag then flags[cfg2.Flag] = opt end
 								if cfg2.Callback then pcall(cfg2.Callback, opt) end
@@ -6261,8 +6345,8 @@ function AurixUI:CreateWindow(cfg)
 						chev.Rotation = 180
 					else
 						menuWrap.Size = UDim2.new(1, 0, 0, 0)
-						tw(menuWrap, { Size = UDim2.new(1, 0, 0, menuHeight()) }, 0.24)
-						tw(chev, { Rotation = 180 }, 0.2)
+						tw(menuWrap, { Size = UDim2.new(1, 0, 0, menuHeight()) }, 0.28)
+						tw(chev, { Rotation = 180 }, 0.24)
 					end
 					if syncOptCanvas then syncOptCanvas() end
 				else
@@ -6271,9 +6355,9 @@ function AurixUI:CreateWindow(cfg)
 						menuWrap.Visible = false
 						chev.Rotation = 0
 					else
-						tw(menuWrap, { Size = UDim2.new(1, 0, 0, 0) }, 0.18)
-						tw(chev, { Rotation = 0 }, 0.2)
-						task.delay(0.2, function() if not open then menuWrap.Visible = false end end)
+						tw(menuWrap, { Size = UDim2.new(1, 0, 0, 0) }, 0.2)
+						tw(chev, { Rotation = 0 }, 0.24)
+						task.delay(0.22, function() if not open then menuWrap.Visible = false end end)
 					end
 				end
 			end)
@@ -6559,13 +6643,13 @@ function AurixUI:CreateWindow(cfg)
 				if expanded then
 					ensurePickerBody()
 					body.Visible = true
-					tw(body, { Size = UDim2.new(1, 0, 0, 134) }, 0.24)
+					tw(body, { Size = UDim2.new(1, 0, 0, 134) }, 0.28)
 				else
 					if reduceAnims then
 						body.Size = UDim2.new(1, 0, 0, 0); body.Visible = false
 					else
-						tw(body, { Size = UDim2.new(1, 0, 0, 0) }, 0.2)
-						task.delay(0.22, function() if not expanded then body.Visible = false end end)
+						tw(body, { Size = UDim2.new(1, 0, 0, 0) }, 0.26)
+						task.delay(0.28, function() if not expanded then body.Visible = false end end)
 					end
 				end
 			end)
@@ -6913,7 +6997,7 @@ function AurixUI:CreateWindow(cfg)
 			end
 			header.MouseButton1Click:Connect(function()
 				section.open = not section.open
-				tw(chev, { Rotation = section.open and 0 or -90 }, 0.18)
+				tw(chev, { Rotation = section.open and 0 or -90 }, 0.24)
 				for _, r in ipairs(section.rows) do
 					r.Visible = section.open
 				end
