@@ -2612,6 +2612,7 @@ function AurixUI:CreateWindow(cfg)
 	local minimized = false
 	local hidden = false
 	local animating = false
+	local revealed = false
 	local userDragged = false
 	local settingsOpen = false
 
@@ -3286,51 +3287,70 @@ function AurixUI:CreateWindow(cfg)
 	})
 
 	local allPages = {}
+	local showPage, settlePages = (function()
 	local currentVisiblePage = nil
 	local pageAnimGen = 0
+	local pageTweens = {}
+	local function cancelPageTweens()
+		for i = #pageTweens, 1, -1 do
+			local t = pageTweens[i]
+			if t then pcall(function() t:Cancel() end) end
+			pageTweens[i] = nil
+		end
+	end
+	-- hard invariant: exactly one page visible, sitting at offset 0
+	local function settlePages()
+		cancelPageTweens()
+		for _, p in ipairs(allPages) do
+			if p == currentVisiblePage then
+				p.Position = UDim2.fromOffset(0, 0)
+				p.Visible = true
+			else
+				if p.Visible then p.Visible = false end
+				p.Position = UDim2.fromOffset(0, 0)
+			end
+		end
+	end
 	local function showPage(targetPage, instant, slideDir)
 		if not targetPage then return end
+		local prevPage = currentVisiblePage
+		if prevPage == targetPage then
+			if instant or not targetPage.Visible then
+				pageAnimGen = pageAnimGen + 1
+				settlePages()
+			end
+			return
+		end
 		pageAnimGen = pageAnimGen + 1
 		local myGen = pageAnimGen
-		local prevPage = currentVisiblePage
-		if prevPage == targetPage and targetPage.Visible then
-			targetPage.Position = UDim2.fromOffset(0, 0)
-			return
-		end
 		currentVisiblePage = targetPage
-		if instant or reduceAnims or not prevPage or not slideDir or slideDir == 0 then
-			for _, p in ipairs(allPages) do
-				if p ~= targetPage and p.Visible then p.Visible = false end
-			end
-			targetPage.Position = UDim2.fromOffset(0, 0)
-			targetPage.Visible = true
+		if instant or reduceAnims or not prevPage or not prevPage.Visible or not slideDir or slideDir == 0 or not win.Visible then
+			settlePages()
 			return
 		end
+		cancelPageTweens()
 		for _, p in ipairs(allPages) do
-			if p ~= targetPage and p ~= prevPage and p.Visible then p.Visible = false end
-		end
-		local dist = math.max(120, math.floor(winW * 0.45))
-		prevPage.Visible = true
-		targetPage.Visible = true
-		targetPage.Position = UDim2.fromOffset(slideDir * dist, 0)
-		tw(prevPage, { Position = UDim2.fromOffset(-slideDir * dist, 0) }, 0.42)
-		tw(targetPage, { Position = UDim2.fromOffset(0, 0) }, 0.42)
-		task.delay(0.43, function()
-			if myGen == pageAnimGen then
-				if prevPage and prevPage ~= currentVisiblePage then
-					prevPage.Visible = false
-					prevPage.Position = UDim2.fromOffset(0, 0)
-				end
-			else
-				for _, p in ipairs(allPages) do
-					if p ~= currentVisiblePage and p.Visible then
-						p.Visible = false
-						p.Position = UDim2.fromOffset(0, 0)
-					end
-				end
+			if p ~= targetPage and p ~= prevPage and p.Visible then
+				p.Visible = false
+				p.Position = UDim2.fromOffset(0, 0)
 			end
+		end
+		-- pages slide side by side a full width apart so they never overlap
+		local dist = math.max(200, winW)
+		prevPage.Position = UDim2.fromOffset(0, 0)
+		prevPage.Visible = true
+		targetPage.Position = UDim2.fromOffset(slideDir * dist, 0)
+		targetPage.Visible = true
+		local t1 = tw(prevPage, { Position = UDim2.fromOffset(-slideDir * dist, 0) }, 0.42)
+		local t2 = tw(targetPage, { Position = UDim2.fromOffset(0, 0) }, 0.42)
+		if t1 then table.insert(pageTweens, t1) end
+		if t2 then table.insert(pageTweens, t2) end
+		task.delay(0.44, function()
+			if myGen == pageAnimGen and not destroyed then settlePages() end
 		end)
 	end
+	return showPage, settlePages
+	end)()
 
 	-- bottom dissolve fade (hidden when reduceAnims is ON to save overdraw)
 	local bottomFade = newInst("Frame", {
@@ -3418,6 +3438,10 @@ function AurixUI:CreateWindow(cfg)
 					if r.Visible then any = true; break end
 				end
 				entry.frame.Visible = (query == "") or any
+				-- clearing the search must not re-open sections the user collapsed
+				if query == "" and entry.section and entry.section.open == false then
+					for _, r in ipairs(entry.rows) do r.Visible = false end
+				end
 			end
 		end
 		local miss = (query ~= "" and hitsInActive == 0)
@@ -3436,7 +3460,7 @@ function AurixUI:CreateWindow(cfg)
 
 	local function openSearch()
 		if searchOpen or minimized then return end
-		if settingsOpen and closeSettings then closeSettings(true) end
+		if settingsOpen and closeSettings then closeSettings(false, true) end
 		if profileOpen and closeProfile then closeProfile() end
 		searchOpen = true
 		paintSearchBtn()
@@ -4723,7 +4747,7 @@ function AurixUI:CreateWindow(cfg)
 				end
 			end)
 		end
-		closeSettings = function(skipReturnPage)
+		closeSettings = function(skipReturnPage, instant)
 			if not settingsOpen then return end
 			settingsOpen = false
 			settingsClockGen = settingsClockGen + 1
@@ -4731,7 +4755,7 @@ function AurixUI:CreateWindow(cfg)
 			paintSettingsBtn()
 			if not skipReturnPage and activeTab then
 				if activeTab.paintSelected then activeTab.paintSelected(true) end
-				showPage(activeTab.page, false, -1)
+				showPage(activeTab.page, instant == true, -1)
 			end
 		end
 		settingsBtn.MouseButton1Click:Connect(function()
@@ -4757,7 +4781,7 @@ function AurixUI:CreateWindow(cfg)
 		if setCompactToggleUI then setCompactToggleUI(minimized) end
 		if on then
 			if searchOpen then closeSearch() end
-			if settingsOpen then closeSettings(true) end
+			if settingsOpen then closeSettings(false, true) end
 			if profileOpen and closeProfile then closeProfile() end
 			tabBar.Visible = false
 			pagesWrap.Visible = false
@@ -4865,7 +4889,7 @@ function AurixUI:CreateWindow(cfg)
 	end
 
 	local function hideUI()
-		if hidden or animating then return end
+		if hidden or animating or not revealed then return end
 		hidden = true
 		if searchOpen then closeSearch() end
 		if profileOpen and closeProfile then closeProfile(true) end
@@ -4905,7 +4929,7 @@ function AurixUI:CreateWindow(cfg)
 	end
 
 	local function showUI()
-		if not hidden or animating then return end
+		if not hidden or animating or not revealed then return end
 		hidden = false
 		stopPillFps()
 		applyViewportFit(true)
@@ -5070,14 +5094,45 @@ function AurixUI:CreateWindow(cfg)
 	-- reveal after loading screen
 	local configLoadedOnce = false
 	local function revealWindow()
-		showLoadingBanner(screen, cfg, function()
+		local function forceVisibleFallback()
 			if destroyed then return end
-			applyViewportFit(true)
+			revealed = true
+			if hidden then return end
+			pcall(function()
+				win.Visible = true
+				dragBar.Visible = true
+				win.BackgroundTransparency = 0
+				winStroke.Transparency = C.strokeTrans
+				uiScaleObj.Scale = uiScale
+				shadowScale.Scale = uiScale
+				if win.Size.Y.Offset < TOPBAR_H then
+					win.Size = UDim2.fromOffset(winW, minimized and TOPBAR_H or winH)
+				end
+				settlePages()
+			end)
+		end
+		local revealDone = false
+		-- failsafe: if the loading banner ever stalls or errors, still show the window
+		task.delay(6, function()
+			if not revealDone and not destroyed then
+				revealDone = true
+				local ld = screen:FindFirstChild("AurixLoader")
+				if ld then pcall(function() ld:Destroy() end) end
+				forceVisibleFallback()
+			end
+		end)
+		showLoadingBanner(screen, cfg, function()
+			if destroyed or revealDone then return end
+			revealDone = true
+			revealed = true
+			local okReveal = pcall(function()
+			pcall(applyViewportFit, true)
 			local curH = minimized and TOPBAR_H or winH
 			win.Visible = true
 			shadowFrame.Visible = not reduceAnims
 			dragBar.Visible = true
 			win.Size = UDim2.fromOffset(winW, curH)
+			settlePages()
 			if reduceAnims then
 				win.BackgroundTransparency = 0
 				winStroke.Transparency = C.strokeTrans
@@ -5095,10 +5150,17 @@ function AurixUI:CreateWindow(cfg)
 				tw(winStroke, { Transparency = C.strokeTrans }, 0.42)
 				tw(shadowFrame, { BackgroundTransparency = C.isLight and 0.78 or 0.55 }, 0.46)
 				tw(dragCosmetic, { BackgroundTransparency = 0.65 }, 0.44)
+				task.delay(0.5, function()
+					if destroyed then return end
+					if math.abs(uiScaleObj.Scale - uiScale) > 0.001 then uiScaleObj.Scale = uiScale end
+					if math.abs(shadowScale.Scale - uiScale) > 0.001 then shadowScale.Scale = uiScale end
+				end)
 			end
 			syncFxDriver()
 			syncLiveGradient()
 			syncLogoDriver()
+			end)
+			if not okReveal then forceVisibleFallback() end
 			-- autoload if enabled and script didn't already call LoadConfiguration()
 			if configEnabled and autoLoad and not configLoadedOnce then
 				task.delay(0.6, function()
@@ -6989,7 +7051,7 @@ function AurixUI:CreateWindow(cfg)
 
 			local section = { rows = {}, open = true }
 			currentSection = section
-			table.insert(allElements, { frame = header, name = tostring(txt or "Section"), isSection = true, rows = section.rows })
+			table.insert(allElements, { frame = header, name = tostring(txt or "Section"), isSection = true, rows = section.rows, section = section })
 
 			if not isMobDevice then
 				header.MouseEnter:Connect(function() tw(chev, { TextColor3 = C.accent }, 0.12) end)
