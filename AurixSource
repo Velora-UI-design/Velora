@@ -317,6 +317,176 @@ local function listLayout(parent, gap, dir)
 	return l
 end
 
+-- ==== DROPDOWN CATEGORY TABS (pure helpers) ====
+-- Categories come from cfg.Categories ({ {Name=, Options=} } or { Name = {...} }),
+-- else a shared "Prefix: item" / "[Prefix] item" / "Prefix - item" / "Prefix/item" pattern,
+-- else balanced A-Z buckets. Only kicks in automatically above the threshold.
+local function ddTrim(s)
+	return (tostring(s):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function normalizeDropdownCategories(src)
+	if type(src) ~= "table" then return nil end
+	local out = {}
+	if #src > 0 then
+		for _, c in ipairs(src) do
+			if type(c) == "table" then
+				local nm = c.Name or c.name or c[1]
+				local lst = c.Options or c.options or c[2]
+				if nm ~= nil and type(lst) == "table" then
+					table.insert(out, { name = tostring(nm), list = lst })
+				end
+			end
+		end
+	else
+		local keys = {}
+		for k, v in pairs(src) do
+			if type(v) == "table" then table.insert(keys, k) end
+		end
+		table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+		for _, k in ipairs(keys) do table.insert(out, { name = tostring(k), list = src[k] }) end
+	end
+	return (#out > 0) and out or nil
+end
+
+local function flattenDropdownCategories(src)
+	local out, seen = {}, {}
+	local cats = normalizeDropdownCategories(src)
+	if not cats then return out end
+	for _, c in ipairs(cats) do
+		for _, o in ipairs(c.list) do
+			local k = tostring(o)
+			if not seen[k] then seen[k] = true; table.insert(out, o) end
+		end
+	end
+	return out
+end
+
+local DD_PREFIX_PATTERNS = {
+	"^%s*%[([^%]]+)%]%s*%S",
+	"^([^:]+):%s*%S",
+	"^(.-)%s+%-%s+%S",
+	"^([^/]+)/%s*%S",
+}
+
+local function ddFirstKey(opt)
+	local ch = tostring(opt):match("^%s*(.)")
+	if not ch or not ch:match("%a") then return "#" end
+	return ch:upper()
+end
+
+local function autoDropdownCategories(options)
+	local n = #options
+	for _, pat in ipairs(DD_PREFIX_PATTERNS) do
+		local hits, names, order = 0, {}, {}
+		for _, opt in ipairs(options) do
+			local p = tostring(opt):match(pat)
+			if p then
+				p = ddTrim(p)
+				if p ~= "" then
+					hits = hits + 1
+					if not names[p] then names[p] = true; table.insert(order, p) end
+				end
+			end
+		end
+		if hits >= math.ceil(n * 0.75) and #order >= 2 and #order <= 14 then
+			local cats, idx, other = {}, {}, nil
+			for _, p in ipairs(order) do
+				table.insert(cats, { name = p, list = {} })
+				idx[p] = #cats
+			end
+			for _, opt in ipairs(options) do
+				local p = tostring(opt):match(pat)
+				local ci = p and idx[ddTrim(p)]
+				if ci then
+					table.insert(cats[ci].list, opt)
+				else
+					other = other or { name = "Other", list = {} }
+					table.insert(other.list, opt)
+				end
+			end
+			if other then table.insert(cats, other) end
+			return cats
+		end
+	end
+
+	local counts = {}
+	for _, opt in ipairs(options) do
+		local k = ddFirstKey(opt)
+		counts[k] = (counts[k] or 0) + 1
+	end
+	local letters = {}
+	for k in pairs(counts) do if k ~= "#" then table.insert(letters, k) end end
+	table.sort(letters)
+	local nb = math.clamp(math.ceil(n / 10), 2, 6)
+	local target = math.max(1, math.ceil(n / nb))
+	local buckets = {}
+	if counts["#"] then table.insert(buckets, { name = "#", set = { ["#"] = true }, count = counts["#"] }) end
+	local cur = nil
+	for _, c in ipairs(letters) do
+		cur = cur or { first = c, last = c, set = {}, count = 0 }
+		cur.set[c] = true
+		cur.last = c
+		cur.count = cur.count + counts[c]
+		if cur.count >= target then table.insert(buckets, cur); cur = nil end
+	end
+	if cur then
+		local prev = buckets[#buckets]
+		if prev and prev.first and cur.count < math.ceil(target / 3) then
+			for c in pairs(cur.set) do prev.set[c] = true end
+			prev.last = cur.last
+			prev.count = prev.count + cur.count
+		else
+			table.insert(buckets, cur)
+		end
+	end
+	if #buckets < 2 then return nil end
+	local cats = {}
+	for _, b in ipairs(buckets) do
+		local nm = b.name or ((b.first == b.last) and b.first or (b.first .. "-" .. b.last))
+		table.insert(cats, { name = nm, list = {}, set = b.set })
+	end
+	for _, opt in ipairs(options) do
+		local k = ddFirstKey(opt)
+		for _, c in ipairs(cats) do
+			if c.set[k] then table.insert(c.list, opt); break end
+		end
+	end
+	for _, c in ipairs(cats) do c.set = nil end
+	return cats
+end
+
+-- returns cats ({ {name, list} }), catOf (tostring(option) -> category name) or nil
+local function buildDropdownCategories(options, catsCfg, threshold)
+	if catsCfg == false then return nil end
+	local cats = normalizeDropdownCategories(catsCfg)
+	if cats then
+		local seen, other = {}, nil
+		for _, c in ipairs(cats) do
+			for _, o in ipairs(c.list) do seen[tostring(o)] = true end
+		end
+		for _, o in ipairs(options) do
+			if not seen[tostring(o)] then
+				other = other or { name = "Other", list = {} }
+				table.insert(other.list, o)
+			end
+		end
+		if other then table.insert(cats, other) end
+	else
+		if #options <= (tonumber(threshold) or 14) then return nil end
+		cats = autoDropdownCategories(options)
+		if not cats then return nil end
+	end
+	local catOf = {}
+	for _, c in ipairs(cats) do
+		for _, o in ipairs(c.list) do
+			local k = tostring(o)
+			if catOf[k] == nil then catOf[k] = c.name end
+		end
+	end
+	return cats, catOf
+end
+
 local function twForce(obj, props, dur, style, dir)
 	if not obj or not obj.Parent then return nil end
 	local t = TweenService:Create(
@@ -3415,38 +3585,167 @@ function AurixUI:CreateWindow(cfg)
 		emptySub.TextColor3 = C.textDim
 	end)
 
-	-- search logic
+	-- search logic: global across every tab. Matching rows are moved into a results page
+	-- grouped by tab (still fully interactive) and moved back on clear.
 	local allElements = {}
 	local activeTab = nil
 	local closeSettings, openProfile, closeProfile
+	local searchApi = (function()
+		local api = {}
+		local resultsPage = newInst("ScrollingFrame", {
+			Name = "AurixSearchResults",
+			Size = UDim2.fromScale(1, 1),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			ScrollBarThickness = 3,
+			ScrollBarImageColor3 = C.accentDim,
+			ScrollBarImageTransparency = 0.45,
+			ScrollingDirection = Enum.ScrollingDirection.Y,
+			ElasticBehavior = Enum.ElasticBehavior.WhenScrollable,
+			CanvasSize = UDim2.new(0, 0, 0, 0),
+			ClipsDescendants = true,
+			Visible = false,
+			ZIndex = 3,
+			Parent = pagesWrap,
+		})
+		padding(6, 42, 14, 14, resultsPage)
+		local resultsLayout = listLayout(resultsPage, 12)
+		bindScaledScrollCanvas(resultsPage, resultsLayout, 52)
+		table.insert(allPages, resultsPage)
+		onTheme(function() resultsPage.ScrollBarImageColor3 = C.accentDim end)
+		api.page = resultsPage
+
+		local OTHER = {}
+		local groups = {}
+		local moved = {}
+		local showingResults = false
+
+		local function getGroup(tabE)
+			local key = tabE or OTHER
+			local g = groups[key]
+			if g and g.frame.Parent then return g end
+			local fr = newInst("Frame", {
+				Name = "Group",
+				Size = UDim2.new(1, 0, 0, 0),
+				AutomaticSize = Enum.AutomaticSize.Y,
+				BackgroundTransparency = 1,
+				LayoutOrder = tabE and tabE.index or 99999,
+				Visible = false,
+				ZIndex = 3,
+				Parent = resultsPage,
+			})
+			listLayout(fr, 8)
+			local hdr = newInst("TextButton", {
+				Name = "GroupHeader",
+				Size = UDim2.new(1, 0, 0, 22),
+				BackgroundTransparency = 1,
+				Text = "",
+				AutoButtonColor = false,
+				LayoutOrder = -1,
+				ZIndex = 4,
+				Parent = fr,
+			})
+			local bar = newInst("Frame", {
+				Size = UDim2.fromOffset(3, 12), Position = UDim2.new(0, 2, 0.5, -6),
+				BackgroundColor3 = C.accent, BorderSizePixel = 0, ZIndex = 5, Parent = hdr,
+			})
+			corner(99, bar)
+			local lbl = newInst("TextLabel", {
+				Size = UDim2.new(1, -96, 1, 0), Position = UDim2.new(0, 11, 0, 0),
+				BackgroundTransparency = 1, Text = "", TextColor3 = C.accent,
+				TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+				Font = Enum.Font.GothamBold, TextSize = 10, ZIndex = 5, Parent = hdr,
+			})
+			local go = newInst("TextLabel", {
+				Size = UDim2.new(0, 84, 1, 0), Position = UDim2.new(1, -86, 0, 0),
+				BackgroundTransparency = 1, Text = tabE and "Open tab >" or "", TextColor3 = C.textDim,
+				TextXAlignment = Enum.TextXAlignment.Right, Font = Enum.Font.Gotham, TextSize = 10,
+				ZIndex = 5, Parent = hdr,
+			})
+			onTheme(function()
+				bar.BackgroundColor3 = C.accent
+				lbl.TextColor3 = C.accent
+				go.TextColor3 = C.textDim
+			end)
+			hdr.MouseButton1Click:Connect(function()
+				if not tabE or not tabE.activate then return end
+				if api.close then api.close() end
+				tabE.activate(false)
+			end)
+			g = { frame = fr, lbl = lbl, name = string.upper(tabE and tostring(tabE.tabName) or "Other") }
+			groups[key] = g
+			return g
+		end
+
+		local function restoreMoved()
+			for i = #moved, 1, -1 do
+				local m = moved[i]
+				moved[i] = nil
+				if m.frame and m.frame.Parent and m.parent and m.parent.Parent then
+					m.frame.Parent = m.parent
+					m.frame.Visible = m.vis
+				end
+			end
+			for _, g in pairs(groups) do
+				if g.frame.Parent then g.frame.Visible = false end
+			end
+		end
+
+		local function hay(s)
+			return (type(s) == "string" and s ~= "") and s:lower() or nil
+		end
+
+		function api.run(query)
+			query = tostring(query or ""):lower():gsub("^%s*(.-)%s*$", "%1")
+			restoreMoved()
+			if query == "" then
+				emptyState.Visible = false
+				emptySub.Text = ""
+				if showingResults then
+					showingResults = false
+					if activeTab and activeTab.page and not settingsOpen then showPage(activeTab.page, true) end
+				end
+				return 0
+			end
+			local hits = 0
+			local counts = {}
+			for _, entry in ipairs(allElements) do
+				local fr = entry.frame
+				if fr and fr.Parent and not entry.isSection then
+					local n = hay(entry.name)
+					local d = hay(entry.desc)
+					local s = hay(entry.sectionName)
+					local t = entry.tab and hay(tostring(entry.tab.tabName)) or nil
+					local match = (n and n:find(query, 1, true)) or (d and d:find(query, 1, true))
+						or (s and s:find(query, 1, true)) or (t and t:find(query, 1, true))
+					if match then
+						local g = getGroup(entry.tab)
+						table.insert(moved, { frame = fr, parent = fr.Parent, vis = fr.Visible })
+						fr.Parent = g.frame
+						fr.Visible = true
+						g.frame.Visible = true
+						counts[g] = (counts[g] or 0) + 1
+						hits = hits + 1
+					end
+				end
+			end
+			for g, c in pairs(counts) do
+				g.lbl.Text = g.name .. "  (" .. tostring(c) .. ")"
+			end
+			if not showingResults then
+				showingResults = true
+				resultsPage.CanvasPosition = Vector2.zero
+			end
+			showPage(resultsPage, true)
+			emptyState.Visible = (hits == 0)
+			emptySub.Text = (hits == 0) and ('Nothing matches "' .. query .. '"') or ""
+			return hits
+		end
+
+		return api
+	end)()
 	local function runSearch(query)
-		query = query:lower():gsub("^%s*(.-)%s*$", "%1")
-		local hitsInActive = 0
-		for _, entry in ipairs(allElements) do
-			if entry.frame and entry.frame.Parent and not entry.isSection then
-				local vis = (query == "") or (entry.name:lower():find(query, 1, true) ~= nil)
-				entry.frame.Visible = vis
-				if vis and (not activeTab or entry.frame.Parent == activeTab.page) then
-					hitsInActive = hitsInActive + 1
-				end
-			end
-		end
-		for _, entry in ipairs(allElements) do
-			if entry.isSection and entry.frame and entry.frame.Parent then
-				local any = false
-				for _, r in ipairs(entry.rows) do
-					if r.Visible then any = true; break end
-				end
-				entry.frame.Visible = (query == "") or any
-				-- clearing the search must not re-open sections the user collapsed
-				if query == "" and entry.section and entry.section.open == false then
-					for _, r in ipairs(entry.rows) do r.Visible = false end
-				end
-			end
-		end
-		local miss = (query ~= "" and hitsInActive == 0)
-		emptyState.Visible = miss
-		emptySub.Text = miss and ('Nothing matches "' .. query .. '"') or ""
+		return searchApi.run(query)
 	end
 	searchBox:GetPropertyChangedSignal("Text"):Connect(function()
 		clearBtn.Visible = searchBox.Text ~= ""
@@ -3520,6 +3819,7 @@ function AurixUI:CreateWindow(cfg)
 		end)
 	end
 
+	searchApi.close = closeSearch
 	searchBtn.MouseButton1Click:Connect(function()
 		if searchOpen then closeSearch() else openSearch() end
 	end)
@@ -5201,82 +5501,185 @@ function AurixUI:CreateWindow(cfg)
 	-- ==== ACTIVE FEATURES HUD (scoped in IIFE to keep CreateWindow well under 200 registers) ====
 	local hudRegister, buildHUD, refreshHUD, getHUDCtrl = (function()
 		local hudItems, hudPills = {}, {}
-		local hudPanel, hudList, hudCount, hudEmpty, hudCtrl = nil, nil, nil, nil, nil
+		local hudPanel, hudList, hudCount, hudEmpty, hudMore, hudCtrl = nil, nil, nil, nil, nil, nil
+		local hudSeq = 0
+		local HUD_MAX = tonumber(cfg.HUDMaxRows) or 10
+		local hudAuto = cfg.HUDAutoRegister ~= false
+		local refreshHUDInnerRef = nil
 
-		local function hudEnabledCount()
-			local n = 0
-			for _, it in pairs(hudItems) do if it.get and it.get() then n = n + 1 end end
-			return n
+		local function itemOn(it)
+			if not it.get then return false end
+			local ok, v = pcall(it.get)
+			return ok and v == true
+		end
+
+		-- drag the whole HUD from any part of it; a short tap (< 6px) runs onTap instead
+		local function hudDragOrTap(guiObj, onTap)
+			guiObj.InputBegan:Connect(function(i)
+				if i.UserInputType ~= Enum.UserInputType.MouseButton1 and i.UserInputType ~= Enum.UserInputType.Touch then return end
+				local startPos = i.Position
+				local lastPos = i.Position
+				local dragged = false
+				startActiveDrag(function(inp)
+					if not hudPanel then return end
+					if not dragged and (inp.Position - startPos).Magnitude < 6 then return end
+					dragged = true
+					local d = inp.Position - lastPos
+					lastPos = inp.Position
+					local vp = getViewport(screen)
+					local absPx = hudPanel.AbsolutePosition
+					local sz = hudPanel.AbsoluteSize
+					hudPanel.Position = UDim2.fromOffset(
+						math.floor(math.clamp(absPx.X + d.X, 4, math.max(4, vp.X - sz.X - 4))),
+						math.floor(math.clamp(absPx.Y + d.Y, 4, math.max(4, vp.Y - sz.Y - 4)))
+					)
+				end, function()
+					if not dragged and onTap then pcall(onTap) end
+				end)
+			end)
+		end
+
+		-- tap a pill: open the window on that feature's tab and flash its row
+		local function jumpToItem(item)
+			if hidden then pcall(showUI) end
+			local tabE = item.tab
+			if tabE and tabE.activate then pcall(tabE.activate, false) end
+			local fr = item.frame
+			if not (fr and tabE and tabE.page) then return end
+			task.delay(0.5, function()
+				if destroyed or not fr.Parent or fr.Parent ~= tabE.page or not fr.Visible then return end
+				local pg = tabE.page
+				local sc = math.max(uiScale or 1, 0.2)
+				local y = (fr.AbsolutePosition.Y - pg.AbsolutePosition.Y) / sc + pg.CanvasPosition.Y - 10
+				pg.CanvasPosition = Vector2.new(0, math.max(0, y))
+				local st = fr:FindFirstChildOfClass("UIStroke")
+				if st then
+					local oc, ot = st.Color, st.Transparency
+					st.Color = C.accent
+					st.Transparency = 0
+					task.delay(0.9, function()
+						if st.Parent then tw(st, { Color = oc, Transparency = ot }, 0.3) end
+					end)
+				end
+			end)
+		end
+
+		local function makePill(key, item)
+			local p = newInst("Frame", {
+				Name = "Pill", Size = UDim2.new(1, 0, 0, 28),
+				BackgroundColor3 = C.bgRowTop, BorderSizePixel = 0,
+				LayoutOrder = item.order or 0,
+				ZIndex = 21, BackgroundTransparency = reduceAnims and 0 or 1, Parent = hudList,
+			})
+			corner(9, p); stroke(C.rowStroke, 1, p, 0.4)
+			local dot = newInst("Frame", {
+				Size = UDim2.fromOffset(6, 6), Position = UDim2.new(0, 9, 0.5, -3),
+				BackgroundColor3 = C.green, BorderSizePixel = 0, ZIndex = 22, Parent = p,
+			}); corner(99, dot)
+			local vv = type(item.value) == "function" and item.value() or item.value
+			local hasVal = vv ~= nil and vv ~= ""
+			newInst("TextLabel", {
+				Size = UDim2.new(1, hasVal and -100 or -50, 1, 0), Position = UDim2.new(0, 21, 0, 0),
+				BackgroundTransparency = 1, Text = item.name or tostring(key), TextColor3 = C.textMain,
+				TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+				Font = Enum.Font.GothamBold, TextSize = 11, ZIndex = 22, Parent = p,
+			})
+			if hasVal then
+				newInst("TextLabel", {
+					Name = "AurixHudValue", Size = UDim2.new(0, 48, 0, 16),
+					Position = UDim2.new(1, -78, 0.5, -8), BackgroundTransparency = 1,
+					Text = tostring(vv), TextColor3 = C.accent,
+					TextXAlignment = Enum.TextXAlignment.Right, Font = Enum.Font.Gotham, TextSize = 9.5,
+					ZIndex = 22, Parent = p,
+				})
+			end
+			-- tap area (jump to feature) and a separate off button so a tap or drag never kills a feature
+			local tapArea = newInst("TextButton", {
+				Size = UDim2.new(1, -30, 1, 0), BackgroundTransparency = 1, Text = "",
+				AutoButtonColor = false, ZIndex = 23, Parent = p,
+			})
+			hudDragOrTap(tapArea, function() jumpToItem(item) end)
+			local offBtn = newInst("TextButton", {
+				Size = UDim2.fromOffset(20, 20), Position = UDim2.new(1, -25, 0.5, -10),
+				BackgroundColor3 = C.inputBg, BackgroundTransparency = 0.2, BorderSizePixel = 0,
+				Text = "x", TextColor3 = C.textDim, Font = Enum.Font.GothamBold, TextSize = 10,
+				AutoButtonColor = false, ZIndex = 24, Parent = p,
+			})
+			corner(6, offBtn)
+			offBtn.MouseButton1Click:Connect(function()
+				if item.set then pcall(item.set, false) end
+				task.defer(function() if refreshHUDInnerRef then refreshHUDInnerRef() end end)
+			end)
+			if not reduceAnims then tw(p, { BackgroundTransparency = 0 }, 0.18) end
+			return p
 		end
 
 		local function refreshHUDInner()
 			if not hudPanel or not showHUD then return end
 			local keys = {}
 			for k in pairs(hudItems) do table.insert(keys, k) end
-			table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+			table.sort(keys, function(a, b)
+				local oa, ob = hudItems[a].order or 0, hudItems[b].order or 0
+				if oa ~= ob then return oa < ob end
+				return tostring(a) < tostring(b)
+			end)
+			local n = 0
 			for _, key in ipairs(keys) do
 				local item = hudItems[key]
-				local on = item.get and item.get() or false
+				local on = itemOn(item)
 				local pill = hudPills[key]
-				if on and not pill then
-					local p = newInst("TextButton", {
-						Name = "Pill", Size = UDim2.new(1, 0, 0, 28),
-						BackgroundColor3 = C.bgRowTop, BorderSizePixel = 0, Text = "",
-						AutoButtonColor = false, ZIndex = 21, BackgroundTransparency = reduceAnims and 0 or 1, Parent = hudList,
-					})
-					corner(9, p); stroke(C.rowStroke, 1, p, 0.4)
-					local dot = newInst("Frame", {
-						Size = UDim2.fromOffset(6, 6), Position = UDim2.new(0, 9, 0.5, -3),
-						BackgroundColor3 = C.green, BorderSizePixel = 0, ZIndex = 22, Parent = p,
-					}); corner(99, dot)
-					newInst("TextLabel", {
-						Size = UDim2.new(1, -44, 1, 0), Position = UDim2.new(0, 21, 0, 0),
-						BackgroundTransparency = 1, Text = item.name or tostring(key), TextColor3 = C.textMain,
-						TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
-						Font = Enum.Font.GothamBold, TextSize = 11, ZIndex = 22, Parent = p,
-					})
-					local vv = type(item.value) == "function" and item.value() or item.value
-					if vv and vv ~= "" then
-						newInst("TextLabel", {
-							Name = "AurixHudValue", Size = UDim2.new(0, 48, 0, 16),
-							Position = UDim2.new(1, -56, 0.5, -8), BackgroundTransparency = 1,
-							Text = tostring(vv), TextColor3 = C.accent,
-							TextXAlignment = Enum.TextXAlignment.Right, Font = Enum.Font.Gotham, TextSize = 9.5,
-							ZIndex = 22, Parent = p,
-						})
+				if on then
+					n = n + 1
+					if not pill or not pill.Parent then
+						pill = makePill(key, item)
+						hudPills[key] = pill
+					elseif item.value then
+						local v = pill:FindFirstChild("AurixHudValue", true)
+						if v then v.Text = tostring(type(item.value) == "function" and item.value() or item.value) end
 					end
-					p.MouseButton1Click:Connect(function()
-						if item.set then item.set(false) end
-						refreshHUDInner()
-					end)
-					hudPills[key] = p
-					if not reduceAnims then tw(p, { BackgroundTransparency = 0 }, 0.18) end
-				elseif not on and pill then
+					pill.Visible = (n <= HUD_MAX)
+				elseif pill then
 					hudPills[key] = nil
 					local dying = pill
-					if reduceAnims then
+					if reduceAnims or not dying.Visible then
 						if dying.Parent then dying:Destroy() end
 					else
 						tw(dying, { BackgroundTransparency = 1 }, 0.14)
 						task.delay(0.16, function() if dying.Parent then dying:Destroy() end end)
 					end
-				elseif on and pill and item.value then
-					local v = pill:FindFirstChild("AurixHudValue", true)
-					if v then v.Text = tostring(type(item.value) == "function" and item.value() or item.value) end
 				end
 			end
-			local n = hudEnabledCount()
+			for key, pill in pairs(hudPills) do
+				if not hudItems[key] then
+					hudPills[key] = nil
+					if pill.Parent then pill:Destroy() end
+				end
+			end
 			if hudCount then hudCount.Text = tostring(n) .. " ON" end
 			if n == 0 and not hudEmpty then
 				hudEmpty = newInst("TextLabel", {
 					Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1,
-					Text = "Nothing active", TextColor3 = C.textDim,
+					Text = "Nothing active", TextColor3 = C.textDim, LayoutOrder = -1,
 					Font = Enum.Font.Gotham, TextSize = 10, ZIndex = 21, Parent = hudList,
 				})
 			elseif n > 0 and hudEmpty then
 				hudEmpty:Destroy(); hudEmpty = nil
 			end
+			local extra = n - HUD_MAX
+			if extra > 0 then
+				if not hudMore then
+					hudMore = newInst("TextLabel", {
+						Size = UDim2.new(1, 0, 0, 18), BackgroundTransparency = 1,
+						TextColor3 = C.textDim, LayoutOrder = 2147483000,
+						Font = Enum.Font.Gotham, TextSize = 10, ZIndex = 21, Parent = hudList,
+					})
+				end
+				hudMore.Text = "+" .. tostring(extra) .. " more"
+			elseif hudMore then
+				hudMore:Destroy(); hudMore = nil
+			end
 		end
+		refreshHUDInnerRef = refreshHUDInner
 
 		local function buildHUDInner(hcfg)
 			if hudCtrl then return hudCtrl end
@@ -5317,26 +5720,17 @@ function AurixUI:CreateWindow(cfg)
 			})
 			listLayout(hudList, 5); padding(4, 8, 7, 7, hudList)
 
-			header.InputBegan:Connect(function(i)
-				if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-					local lastPos = i.Position
-					startActiveDrag(function(inp)
-						local d = inp.Position - lastPos
-						lastPos = inp.Position
-						local vp = getViewport(screen)
-						local absPx = hudPanel.AbsolutePosition
-						local sz = hudPanel.AbsoluteSize
-						hudPanel.Position = UDim2.fromOffset(
-							math.floor(math.clamp(absPx.X + d.X, 4, math.max(4, vp.X - sz.X - 4))),
-							math.floor(math.clamp(absPx.Y + d.Y, 4, math.max(4, vp.Y - sz.Y - 4)))
-						)
-					end, nil)
-				end
-			end)
+			hudDragOrTap(header, nil)
 
 			hudPanel.Visible = showHUD and (hcfg.StartHidden ~= true)
 			local ctrl = {}
-			function ctrl:Add(key, name, get, set, value) hudItems[tostring(key)] = { name = name, get = get, set = set, value = value }; refreshHUDInner() end
+			function ctrl:Add(key, name, get, set, value)
+				local k = tostring(key)
+				local prev = hudItems[k]
+				if not prev then hudSeq = hudSeq + 1 end
+				hudItems[k] = { name = name, get = get, set = set, value = value, order = prev and prev.order or hudSeq }
+				refreshHUDInner()
+			end
 			function ctrl:Remove(key)
 				hudItems[tostring(key)] = nil
 				local p = hudPills[tostring(key)]
@@ -5353,15 +5747,28 @@ function AurixUI:CreateWindow(cfg)
 			end
 			function ctrl:IsVisible() return hudPanel and hudPanel.Visible or false end
 			function ctrl:GetPanel() return hudPanel end
-			function ctrl:Destroy() if hudPanel then hudPanel:Destroy() end; hudPanel = nil; hudList = nil; hudPills = {}; hudCtrl = nil end
+			function ctrl:Destroy()
+				if hudPanel then hudPanel:Destroy() end
+				hudPanel = nil; hudList = nil; hudCount = nil; hudEmpty = nil; hudMore = nil
+				hudPills = {}; hudCtrl = nil
+			end
 			hudCtrl = ctrl
 			refreshHUDInner()
 			return ctrl
 		end
 
 		local function hudRegisterInner(key, item)
-			if key == nil then return end
-			hudItems[tostring(key)] = item
+			if key == nil or type(item) ~= "table" then return end
+			if item.auto and not hudAuto then return end
+			local k = tostring(key)
+			local prev = hudItems[k]
+			if prev and prev.order then
+				item.order = prev.order
+			else
+				hudSeq = hudSeq + 1
+				item.order = hudSeq
+			end
+			hudItems[k] = item
 			if showHUD then
 				if not hudPanel then pcall(buildHUDInner) end
 				refreshHUDInner()
@@ -5375,6 +5782,10 @@ function AurixUI:CreateWindow(cfg)
 				if showHUD then refreshHUDInner() end
 			end
 		end
+
+		-- state is read live from each toggle, so turning the HUD on later shows
+		-- everything that is already enabled (no re-toggling needed)
+		if showHUD then task.defer(syncHUDVisibility) end
 
 		return hudRegisterInner, buildHUDInner, refreshHUDInner, function() return hudCtrl end
 	end)()
@@ -5500,6 +5911,14 @@ function AurixUI:CreateWindow(cfg)
 		local pageLayout = listLayout(tabPage, 8)
 		bindScaledScrollCanvas(tabPage, pageLayout, 52)
 		table.insert(allPages, tabPage)
+		-- pin creation order so rows moved out by search come back to the same slot
+		local childSeq = 0
+		tabPage.ChildAdded:Connect(function(ch)
+			if ch:IsA("GuiObject") and ch.LayoutOrder == 0 then
+				childSeq = childSeq + 1
+				ch.LayoutOrder = childSeq
+			end
+		end)
 		onTheme(function() tabPage.ScrollBarImageColor3 = C.accentDim end)
 		local tabContainer = tabPage
 		local tabBtnScale = not isMobDevice and newInst("UIScale", { Scale = 1, Parent = tabBtn }) or nil
@@ -5637,6 +6056,12 @@ function AurixUI:CreateWindow(cfg)
 		function tabObj:GetChangedCount() return syncBadge() end
 
 		local currentSection = nil
+		local function trackEl(e)
+			e.tab = entry
+			if currentSection then e.sectionName = currentSection.name end
+			table.insert(allElements, e)
+			return e
+		end
 
 		-- optimized solid card row (no per-row UIGradient; hover skipped on touch-only mobile)
 		local function makeRow(h, autoY)
@@ -5735,7 +6160,7 @@ function AurixUI:CreateWindow(cfg)
 			if cfg2.Flag then flags[cfg2.Flag] = val end
 			local row, rowStroke = makeRow(cfg2.Description and 52 or 44)
 			rowLabel(cfg2.Name or "Toggle", cfg2.Description, row, 72)
-			table.insert(allElements, { frame = row, name = cfg2.Name or "Toggle" })
+			trackEl({ frame = row, name = cfg2.Name or "Toggle", desc = cfg2.Description })
 			if cfg2.Tooltip then attachTooltip(row, cfg2.Tooltip, isMobDevice) end
 
 			local trackBg = newInst("Frame", {
@@ -5796,8 +6221,8 @@ function AurixUI:CreateWindow(cfg)
 					end
 					syncBadge()
 					triggerAutoSave()
-					if cfg2.HUD then refreshHUD() end
 				end
+				refreshHUD()
 			end
 
 			paintToggle(val, true)
@@ -5827,12 +6252,15 @@ function AurixUI:CreateWindow(cfg)
 			function obj:Set(v) setVal(v, false) end
 			function obj:Get() return val end
 			if cfg2.Default ~= nil then addProbe(function() return val ~= cfg2.Default end) end
-			if cfg2.HUD then
-				hudRegister(cfg2.Flag or cfg2.Name, {
+			if cfg2.HUD ~= false then
+				hudRegister(cfg2.Flag or ("~" .. tostring(tabName) .. "/" .. tostring(cfg2.Name or "Toggle")), {
 					name = (type(cfg2.HUD) == "string") and cfg2.HUD or (cfg2.Name or "Feature"),
 					get = function() return val end,
 					set = function(v2) setVal(v2 == true, false) end,
 					value = cfg2.HUDValue,
+					tab = entry,
+					frame = row,
+					auto = (cfg2.HUD == nil),
 				})
 			end
 			return obj
@@ -5844,7 +6272,7 @@ function AurixUI:CreateWindow(cfg)
 			local sendNotif = cfg2.SendNotification == true
 			local row = makeRow(cfg2.Description and 52 or 44)
 			local mainLbl = rowLabel(cfg2.Name or "Button", cfg2.Description, row, 92)
-			table.insert(allElements, { frame = row, name = cfg2.Name or "Button" })
+			trackEl({ frame = row, name = cfg2.Name or "Button", desc = cfg2.Description })
 			if cfg2.Tooltip then attachTooltip(row, cfg2.Tooltip, isMobDevice) end
 
 			local pill = newInst("Frame", {
@@ -5934,7 +6362,7 @@ function AurixUI:CreateWindow(cfg)
 			if cfg2.Flag then flags[cfg2.Flag] = cur end
 
 			local row = makeRow(66)
-			table.insert(allElements, { frame = row, name = cfg2.Name or "Slider" })
+			trackEl({ frame = row, name = cfg2.Name or "Slider", desc = cfg2.Description })
 			if cfg2.Tooltip then attachTooltip(row, cfg2.Tooltip, isMobDevice) end
 
 			local titleL = newInst("TextLabel", {
@@ -6118,6 +6546,9 @@ function AurixUI:CreateWindow(cfg)
 		function tabObj:CreateDropdown(cfg2)
 			cfg2 = cfg2 or {}
 			local options = cfg2.Options or {}
+			if #options == 0 and type(cfg2.Categories) == "table" then
+				options = flattenDropdownCategories(cfg2.Categories)
+			end
 			local multiSel = cfg2.MultipleOptions == true
 			local selected
 			if multiSel then
@@ -6135,7 +6566,7 @@ function AurixUI:CreateWindow(cfg)
 			local row = makeRow(nil, true)
 			padding(10, 10, 14, 14, row)
 			listLayout(row, 6)
-			table.insert(allElements, { frame = row, name = cfg2.Name or "Dropdown" })
+			trackEl({ frame = row, name = cfg2.Name or "Dropdown", desc = cfg2.Description })
 			if cfg2.Tooltip then attachTooltip(row, cfg2.Tooltip, isMobDevice) end
 
 			local header = newInst("TextButton", {
@@ -6231,6 +6662,8 @@ function AurixUI:CreateWindow(cfg)
 			local syncOptCanvas = nil
 			local optBtns = {}
 			local shownCount = 0
+			-- category tabs state
+			local catState = { src = cfg2.Categories, cats = nil, catOf = nil, active = "All", bar = nil, h = 0, dirty = true, pills = {} }
 
 			local function isSelected(opt)
 				if multiSel then
@@ -6252,7 +6685,20 @@ function AurixUI:CreateWindow(cfg)
 
 			local function menuHeight()
 				local rowsH = math.max(1, shownCount) * 31 + 8
-				return math.min(182, rowsH + filterH)
+				return math.min(catState.cats and 214 or 182, rowsH + filterH + catState.h)
+			end
+
+			local function paintCatPills()
+				for key, pb in pairs(catState.pills) do
+					local on = (key == catState.active)
+					pb.BackgroundColor3 = on and C.accent or C.inputBg
+					pb.BackgroundTransparency = on and 0.1 or 0.2
+					pb.TextColor3 = on and C.tabSelText or C.textLight
+				end
+			end
+			local function selectedCount()
+				if multiSel then return #selected end
+				return (selected ~= nil and selected ~= "") and 1 or 0
 			end
 
 			local buildOptions
@@ -6300,8 +6746,79 @@ function AurixUI:CreateWindow(cfg)
 						if open then menuWrap.Size = UDim2.new(1, 0, 0, menuHeight()) end
 					end)
 				end
-				optScroll.Size = UDim2.new(1, 0, 1, -filterH)
-				optScroll.Position = UDim2.new(0, 0, 0, filterH)
+				if catState.dirty then
+					catState.dirty = false
+					catState.cats, catState.catOf = buildDropdownCategories(options, catState.src, cfg2.CategoryThreshold)
+					if catState.bar then catState.bar:Destroy(); catState.bar = nil end
+					catState.pills = {}
+					catState.h = 0
+					if catState.cats then
+						local known = (catState.active == "All") or (catState.active == "Selected" and multiSel)
+						for _, c in ipairs(catState.cats) do if c.name == catState.active then known = true end end
+						if not known then catState.active = "All" end
+						catState.h = 30
+						local bar = newInst("ScrollingFrame", {
+							Name = "CategoryTabs",
+							Size = UDim2.new(1, -12, 0, 24),
+							Position = UDim2.new(0, 6, 0, filterH + 3),
+							BackgroundTransparency = 1,
+							BorderSizePixel = 0,
+							ScrollBarThickness = 0,
+							ScrollingDirection = Enum.ScrollingDirection.X,
+							AutomaticCanvasSize = Enum.AutomaticSize.X,
+							CanvasSize = UDim2.new(0, 0, 0, 0),
+							ZIndex = 7,
+							Parent = menuWrap,
+						})
+						local bl = listLayout(bar, 5, Enum.FillDirection.Horizontal)
+						bl.VerticalAlignment = Enum.VerticalAlignment.Center
+						catState.bar = bar
+						local order = 0
+						local function addPill(key, count)
+							order = order + 1
+							local pb = newInst("TextButton", {
+								Size = UDim2.new(0, 0, 0, 22),
+								AutomaticSize = Enum.AutomaticSize.X,
+								BorderSizePixel = 0,
+								AutoButtonColor = false,
+								Text = key .. "  " .. tostring(count),
+								Font = Enum.Font.GothamBold,
+								TextSize = 10,
+								LayoutOrder = order,
+								ZIndex = 8,
+								Parent = bar,
+							})
+							corner(99, pb)
+							padding(0, 0, 9, 9, pb)
+							catState.pills[key] = pb
+							pb.MouseButton1Click:Connect(function()
+								catState.active = key
+								paintCatPills()
+								if filterBox and filterBox.Text ~= "" then
+									filterBox.Text = ""
+								else
+									buildOptions("")
+									if open then menuWrap.Size = UDim2.new(1, 0, 0, menuHeight()) end
+								end
+								if optScroll then optScroll.CanvasPosition = Vector2.zero end
+							end)
+							return pb
+						end
+						addPill("All", #options)
+						if multiSel then addPill("Selected", selectedCount()) end
+						for _, c in ipairs(catState.cats) do
+							local cnt = 0
+							for _, o in ipairs(options) do
+								if catState.catOf[tostring(o)] == c.name then cnt = cnt + 1 end
+							end
+							if cnt > 0 and not catState.pills[c.name] then addPill(c.name, cnt) end
+						end
+						paintCatPills()
+					end
+				end
+				local topH = filterH + catState.h
+				optScroll.Size = UDim2.new(1, 0, 1, -topH)
+				optScroll.Position = UDim2.new(0, 0, 0, topH)
 			end
 
 			buildOptions = function(needle)
@@ -6312,9 +6829,23 @@ function AurixUI:CreateWindow(cfg)
 				optBtns = {}
 				shownCount = 0
 				needle = tostring(needle or ""):lower()
+				local cats, catOf, activeCat = catState.cats, catState.catOf, catState.active
 				for _, opt in ipairs(options) do
-					if needle == "" or tostring(opt):lower():find(needle, 1, true) then
+					local okey = tostring(opt)
+					local pass
+					if needle ~= "" then
+						-- typing always searches every category
+						pass = okey:lower():find(needle, 1, true) ~= nil
+					elseif cats and activeCat == "Selected" then
+						pass = isSelected(opt)
+					elseif cats and activeCat ~= "All" then
+						pass = catOf[okey] == activeCat
+					else
+						pass = true
+					end
+					if pass then
 						shownCount = shownCount + 1
+						local hint = (cats and needle ~= "" and catOf[okey]) or nil
 						local ob = newInst("TextButton", {
 							Size = UDim2.new(1, 0, 0, 28),
 							BackgroundColor3 = C.accentFade,
@@ -6331,7 +6862,22 @@ function AurixUI:CreateWindow(cfg)
 							Parent = optScroll,
 						})
 						corner(7, ob)
-						padding(0, 0, 9, 9, ob)
+						padding(0, 0, 9, hint and 76 or 9, ob)
+						if hint then
+							newInst("TextLabel", {
+								Size = UDim2.new(0, 64, 1, 0),
+								Position = UDim2.new(1, 6, 0, 0),
+								BackgroundTransparency = 1,
+								Text = hint,
+								TextColor3 = C.textDim,
+								TextXAlignment = Enum.TextXAlignment.Right,
+								TextTruncate = Enum.TextTruncate.AtEnd,
+								Font = Enum.Font.Gotham,
+								TextSize = 9,
+								ZIndex = 8,
+								Parent = ob,
+							})
+						end
 						paintOptBtn(ob, isSelected(opt))
 						optBtns[opt] = ob
 
@@ -6355,6 +6901,8 @@ function AurixUI:CreateWindow(cfg)
 								end
 								if not found then table.insert(selected, opt) end
 								refreshColors()
+								local sp = catState.pills["Selected"]
+								if sp then sp.Text = "Selected  " .. tostring(#selected) end
 								selLbl.Text = displayText()
 								if cfg2.Flag then flags[cfg2.Flag] = selected end
 								if cfg2.Callback then pcall(cfg2.Callback, selected) end
@@ -6384,7 +6932,7 @@ function AurixUI:CreateWindow(cfg)
 					newInst("TextLabel", {
 						Size = UDim2.new(1, 0, 0, 28),
 						BackgroundTransparency = 1,
-						Text = "No matches",
+						Text = (needle == "" and catState.cats) and "Nothing here" or "No matches",
 						TextColor3 = C.textDim,
 						Font = Enum.Font.Gotham,
 						TextSize = 11,
@@ -6438,6 +6986,7 @@ function AurixUI:CreateWindow(cfg)
 					filterBox.TextColor3 = C.textMain
 					filterBox.PlaceholderColor3 = C.textDim
 				end
+				if catState.bar then paintCatPills() end
 				if not optsDirty then refreshColors() end
 			end)
 
@@ -6449,6 +6998,8 @@ function AurixUI:CreateWindow(cfg)
 						if cfg2.Flag then flags[cfg2.Flag] = v end
 						selLbl.Text = displayText()
 						if not optsDirty then refreshColors() end
+						local sp = catState.pills["Selected"]
+						if sp and type(selected) == "table" then sp.Text = "Selected  " .. tostring(#selected) end
 					end,
 				})
 			end
@@ -6459,13 +7010,46 @@ function AurixUI:CreateWindow(cfg)
 				if cfg2.Flag then flags[cfg2.Flag] = v end
 				selLbl.Text = displayText()
 				if not optsDirty then refreshColors() end
+				local sp = catState.pills["Selected"]
+				if sp and type(selected) == "table" then sp.Text = "Selected  " .. tostring(#selected) end
 			end
-			function obj:Refresh(newOpts)
-				options = newOpts or {}
+			function obj:Refresh(newOpts, newCats)
+				if type(newOpts) == "table" and ((#newOpts > 0 and type(newOpts[1]) == "table") or (#newOpts == 0 and next(newOpts) ~= nil)) then
+					newCats = newOpts
+					newOpts = nil
+				end
+				if newCats ~= nil then catState.src = newCats end
+				options = newOpts or ((type(newCats) == "table") and flattenDropdownCategories(newCats)) or {}
 				if multiSel then selected = {} else selected = options[1] or "" end
 				selLbl.Text = displayText()
 				if open then menuWrap.Visible = false; menuWrap.Size = UDim2.new(1, 0, 0, 0); open = false; chev.Rotation = 0 end
 				optsDirty = true
+				catState.dirty = true
+			end
+			function obj:SetCategories(newCats)
+				catState.src = newCats
+				if #options == 0 and type(newCats) == "table" then options = flattenDropdownCategories(newCats) end
+				catState.dirty = true
+				optsDirty = true
+				if open then
+					buildOptions(filterBox and filterBox.Text or "")
+					menuWrap.Size = UDim2.new(1, 0, 0, menuHeight())
+				end
+			end
+			function obj:SetCategory(name)
+				catState.active = tostring(name or "All")
+				if catState.bar then paintCatPills() end
+				optsDirty = true
+				if open then
+					buildOptions(filterBox and filterBox.Text or "")
+					menuWrap.Size = UDim2.new(1, 0, 0, menuHeight())
+				end
+			end
+			function obj:GetCategories()
+				local cats = buildDropdownCategories(options, catState.src, cfg2.CategoryThreshold)
+				local out = {}
+				for _, c in ipairs(cats or {}) do table.insert(out, c.name) end
+				return out
 			end
 			function obj:IsOpen() return open end
 			function obj:Close()
@@ -6498,7 +7082,7 @@ function AurixUI:CreateWindow(cfg)
 			local row = makeRow(nil, true)
 			padding(10, 10, 14, 14, row)
 			listLayout(row, 8)
-			table.insert(allElements, { frame = row, name = cfg2.Name or "ColorPicker" })
+			trackEl({ frame = row, name = cfg2.Name or "ColorPicker", desc = cfg2.Description })
 			if cfg2.Tooltip then attachTooltip(row, cfg2.Tooltip, isMobDevice) end
 
 			local top = newInst("TextButton", {
@@ -6742,7 +7326,7 @@ function AurixUI:CreateWindow(cfg)
 
 			local row = makeRow(cfg2.Description and 52 or 44)
 			rowLabel(cfg2.Name or "Keybind", cfg2.Description, row, 144)
-			table.insert(allElements, { frame = row, name = cfg2.Name or "Keybind" })
+			trackEl({ frame = row, name = cfg2.Name or "Keybind", desc = cfg2.Description })
 			if cfg2.Tooltip then attachTooltip(row, cfg2.Tooltip, isMobDevice) end
 
 			local btn = newInst("TextButton", {
@@ -6851,7 +7435,7 @@ function AurixUI:CreateWindow(cfg)
 			cfg2 = cfg2 or {}
 			local card, refresh = buildConfigSlotsWidget(tabContainer, cfg2.Name or "Config Slots", cfg2.Folder)
 			if currentSection then table.insert(currentSection.rows, card) end
-			table.insert(allElements, { frame = card, name = cfg2.Name or "Config Manager" })
+			trackEl({ frame = card, name = cfg2.Name or "Config Manager", desc = cfg2.Description })
 			local obj = {}
 			function obj:Refresh() refresh() end
 			return obj
@@ -6865,7 +7449,7 @@ function AurixUI:CreateWindow(cfg)
 			local row = makeRow(nil, true)
 			padding(10, 10, 14, 14, row)
 			listLayout(row, 6)
-			table.insert(allElements, { frame = row, name = cfg2.Name or "Input" })
+			trackEl({ frame = row, name = cfg2.Name or "Input", desc = cfg2.Description })
 			if cfg2.Tooltip then attachTooltip(row, cfg2.Tooltip, isMobDevice) end
 
 			local nameLbl = newInst("TextLabel", {
@@ -6965,7 +7549,7 @@ function AurixUI:CreateWindow(cfg)
 			padding(10, 10, 14, 14, card)
 			listLayout(card, 4)
 			if currentSection then table.insert(currentSection.rows, card) end
-			table.insert(allElements, { frame = card, name = cfg2.Title or "Paragraph" })
+			trackEl({ frame = card, name = cfg2.Title or "Paragraph", desc = cfg2.Description })
 
 			local tLbl = newInst("TextLabel", {
 				Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
@@ -7049,7 +7633,7 @@ function AurixUI:CreateWindow(cfg)
 				chev.TextColor3 = C.textDim
 			end)
 
-			local section = { rows = {}, open = true }
+			local section = { rows = {}, open = true, name = tostring(txt or "Section") }
 			currentSection = section
 			table.insert(allElements, { frame = header, name = tostring(txt or "Section"), isSection = true, rows = section.rows, section = section })
 
@@ -7064,7 +7648,7 @@ function AurixUI:CreateWindow(cfg)
 					r.Visible = section.open
 				end
 			end)
-			function section:Set(newTxt) lbl.Text = string.upper(tostring(newTxt)) end
+			function section:Set(newTxt) section.name = tostring(newTxt); lbl.Text = string.upper(tostring(newTxt)) end
 			return section
 		end
 
